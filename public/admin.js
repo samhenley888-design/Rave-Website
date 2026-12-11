@@ -7,24 +7,29 @@ async function api(path,data){
  const response=await fetch(path,{cache:'no-store',...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})});
  const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status});return result;
 }
-// Event details TBD: the date, time, venue and age fields are disabled (and so not required) while it is checked.
+// Per-field TBD: a checked TBD box greys out (and un-requires) its input but keeps the saved value.
+const tbdInputs={date:['eventDate'],time:['eventTime','eventEnd'],venue:['venue'],age:['age'],price:['price']};
+const tbdBox=field=>form.elements.namedItem(field+'Tbd');
 function syncTbd(){
- const tbd=form.elements.namedItem('detailsTbd').checked;
- for(const key of ['eventDate','eventTime','venue','age','price'])form.elements.namedItem(key).disabled=tbd;
- document.querySelector('#price-tbd-note').hidden=!tbd;
+ for(const [field,inputs] of Object.entries(tbdInputs))for(const name of inputs)form.elements.namedItem(name).disabled=tbdBox(field).checked;
+ document.querySelector('#price-tbd-note').hidden=!tbdBox('price').checked;
+ form.elements.namedItem('allTbd').checked=Object.keys(tbdInputs).every(field=>tbdBox(field).checked);
 }
+// The admin preview shows what the website shows for the date and time.
+function settings_preview(event){return event.date||'TBD';}
 function showEvent(data){
  for(const key of ['name','venue','age','price','capacity','sales']){
   const input=form.elements.namedItem(key);const value=data.event[key];
   if(key==='sales')input.checked=value;else input.value=key==='price'?(value/100).toFixed(2):value;
  }
- form.elements.namedItem('detailsTbd').checked=data.event.detailsTbd===true;
+ for(const field of Object.keys(tbdInputs))tbdBox(field).checked=data.event[field+'Tbd']===true;
  form.elements.namedItem('testMode').checked=data.event.testMode===true;
  syncTbd();
  document.querySelector('#test-mode-banner').hidden=data.event.testMode!==true;
  form.elements.namedItem('eventDate').value=data.event.eventDate||'';
  form.elements.namedItem('eventTime').value=data.event.eventTime||'';
- document.querySelector('#date-preview').textContent=data.event.detailsTbd?'Currently saved: event details are TBD (the site shows “TBD”).':'Currently saved: '+data.event.date;
+ form.elements.namedItem('eventEnd').value=data.event.eventEnd||'';
+ document.querySelector('#date-preview').textContent='Currently saved: '+settings_preview(data.event);
  const stock=data.inventory,view=availability({...data.event,...stock,ready:data.ready});
  document.querySelector('#public-status').textContent=`Public ticket section: ${view.label}. ${!data.event.sales?'Select “Tickets available for purchase” and save to open sales.':view.message}`;
  document.querySelector('#payment-status').textContent=data.ready?'Stripe variables are present. Use Check Stripe connection to verify authentication.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
@@ -53,19 +58,27 @@ function handle(selector,action){
 }
 handle('#login',async()=>{await api('/api/login',{password:passwordInput.value});passwordInput.value='';passwordInput.type='password';showPassword.checked=false;status.textContent='Signed in.';await load();});
 handle('#settings',async()=>{
- const data=Object.fromEntries(new FormData(form));data.detailsTbd=form.elements.namedItem('detailsTbd').checked;data.testMode=form.elements.namedItem('testMode').checked;
- if(data.detailsTbd){for(const key of ['eventDate','eventTime','venue','age','date'])delete data[key];}else data.date=formatEventDate(data.eventDate,data.eventTime);
- data.price=data.detailsTbd?undefined:Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
+ const data=Object.fromEntries(new FormData(form));data.testMode=form.elements.namedItem('testMode').checked;
+ const tbd={};for(const field of Object.keys(tbdInputs)){tbd[field]=tbdBox(field).checked;data[field+'Tbd']=tbd[field];}
+ for(const [field,inputs] of Object.entries(tbdInputs))if(tbd[field])for(const name of inputs)delete data[name];
+ data.price=tbd.price?undefined:Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
  await api('/api/admin/settings',data);
  const published=await api('/api/event');
- const unchecked=data.detailsTbd?['date','venue','age','eventDate','eventTime','price']:[];
- if(Object.keys(data).filter(key=>!unchecked.includes(key)).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
+ // Compare what was sent with what the website now shows. TBD fields are not compared; the flags are.
+ const checks={name:data.name,capacity:data.capacity,sales:data.sales};
+ if(!tbd.venue)checks.venue=data.venue;if(!tbd.age)checks.age=data.age;if(!tbd.price)checks.price=data.price;
+ if(!tbd.date)checks.eventDate=data.eventDate;if(!tbd.time){checks.eventTime=data.eventTime;checks.eventEnd=data.eventEnd||'';}
+ for(const field of Object.keys(tbdInputs))checks[field+'Tbd']=tbd[field];
+ if(Object.entries(checks).some(([key,value])=>published[key]!==(typeof value==='string'?value.trim():value)))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
  const view=availability(published);(saveStatus||status).textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
  try{localStorage.setItem('event-updated',String(Date.now()));}catch{}
  if(typeof BroadcastChannel!=='undefined'){const channel=new BroadcastChannel('event-updates');channel.postMessage('saved');channel.close();}
  await load();
 });
-form.addEventListener('change',syncTbd);
+form.addEventListener('change',e=>{
+ if(e.target===form.elements.namedItem('allTbd'))for(const field of Object.keys(tbdInputs))tbdBox(field).checked=e.target.checked;
+ syncTbd();
+});
 form.addEventListener('input',()=>{(saveStatus||status).textContent='You have unsaved changes.';});
 document.querySelector('#logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{});status.textContent='Signed out.';await load();}catch(error){status.textContent=error.message;}});
 load();

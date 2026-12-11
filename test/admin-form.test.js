@@ -61,7 +61,7 @@ test('actual admin form saves settings to server and displays validation failure
 
 test('admin can mark event details TBD and enable free test mode without filling date, time, venue or age',async()=>{
  const document=dom.window.document,form=document.querySelector('#settings');
- const tbd=form.elements.namedItem('detailsTbd'),testMode=form.elements.namedItem('testMode');
+ const tbd=form.elements.namedItem('allTbd'),testMode=form.elements.namedItem('testMode');
  assert.equal(tbd.checked,false);assert.equal(testMode.checked,false);assert.equal(document.querySelector('#test-mode-banner').hidden,true);
  tbd.checked=true;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
  for(const key of ['eventDate','eventTime','venue','age'])assert.equal(form.elements.namedItem(key).disabled,true,key+' is optional while TBD');
@@ -89,7 +89,7 @@ test('admin can mark event details TBD and enable free test mode without filling
 test('admin greys out the price while Event details TBD is on and saves with the price ignored',async()=>{
  const document=dom.window.document,form=document.querySelector('#settings');
  await until(()=>!form.querySelector('button').disabled);
- const tbd=form.elements.namedItem('detailsTbd'),price=form.elements.namedItem('price');
+ const tbd=form.elements.namedItem('allTbd'),price=form.elements.namedItem('price');
  const savedPrice=price.value;
  tbd.checked=true;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
  assert.equal(price.disabled,true);assert.equal(document.querySelector('#price-tbd-note').hidden,false);assert.equal(price.value,savedPrice);
@@ -106,4 +106,33 @@ test('admin greys out the price while Event details TBD is on and saves with the
  await until(()=>saves===before+2&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
  const restored=await (await realFetch(base+'/api/event')).json();
  assert.equal((restored.price/100).toFixed(2),savedPrice);assert.equal(restored.priceTbd,false);
+});
+
+test('admin can announce the date while time, venue, age and price stay TBD',async()=>{
+ const document=dom.window.document,form=document.querySelector('#settings');
+ await until(()=>!form.querySelector('button').disabled);
+ const all=form.elements.namedItem('allTbd'),box=field=>form.elements.namedItem(field+'Tbd');
+ all.checked=true;all.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ for(const field of ['date','time','venue','age','price'])assert.equal(box(field).checked,true,field);
+ for(const key of ['eventDate','eventTime','eventEnd','venue','age','price'])assert.equal(form.elements.namedItem(key).disabled,true,key);
+ // Uncheck only Date TBD: the date becomes editable, everything else stays greyed out.
+ box('date').checked=false;box('date').dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ assert.equal(all.checked,false);
+ assert.equal(form.elements.namedItem('eventDate').disabled,false);
+ for(const key of ['eventTime','eventEnd','venue','price'])assert.equal(form.elements.namedItem(key).disabled,true,key);
+ form.elements.namedItem('eventDate').value='2027-02-14';
+ const before=saves;form.requestSubmit();
+ await until(()=>saves===before+1&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ await until(()=>!form.querySelector('button').disabled);
+ const published=await (await realFetch(base+'/api/event')).json();
+ assert.equal(published.dateTbd,false);assert.equal(published.timeTbd,true);assert.equal(published.venueTbd,true);assert.equal(published.priceTbd,true);
+ assert.equal(published.date,'Sunday, February 14, 2027 at TBD');assert.equal(published.venue,'TBD');assert.equal(published.price,null);
+ assert.equal(box('date').checked,false);assert.equal(box('time').checked,true);
+ // Announce the time with an end time too.
+ box('time').checked=false;box('time').dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ form.elements.namedItem('eventTime').value='20:00';form.elements.namedItem('eventEnd').value='02:00';
+ form.requestSubmit();
+ await until(()=>saves===before+2&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ await until(()=>!form.querySelector('button').disabled);
+ assert.equal((await (await realFetch(base+'/api/event')).json()).date,'Sunday, February 14, 2027 at Doors 8:00 PM – End 2:00 AM Central Time');
 });
