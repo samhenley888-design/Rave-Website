@@ -1,0 +1,58 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {JSDOM} from 'jsdom';
+
+process.env.NODE_ENV='test';
+process.env.DATA_DIR=mkdtempSync(resolve('./data-test-admin-'));
+process.env.ADMIN_PASSWORD='admin-form-test-password';
+process.env.APP_URL='http://localhost:3000';
+process.env.STRIPE_SECRET_KEY='sk_test_placeholder';
+process.env.STRIPE_WEBHOOK_SECRET='whsec_test';
+const {server}=await import('../server.js');
+await new Promise(done=>server.listen(0,'127.0.0.1',done));
+const base=`http://127.0.0.1:${server.address().port}`;
+const realFetch=globalThis.fetch;
+const login=await realFetch(base+'/api/login',{method:'POST',headers:{origin:process.env.APP_URL,'Content-Type':'application/json'},body:JSON.stringify({password:process.env.ADMIN_PASSWORD})});
+const cookie=login.headers.get('set-cookie').split(';')[0];
+const dom=new JSDOM(readFileSync(new URL('../public/admin.html',import.meta.url),'utf8'),{url:process.env.APP_URL+'/admin'});
+const originalFormData=globalThis.FormData,originalChannel=globalThis.BroadcastChannel;
+globalThis.document=dom.window.document;
+globalThis.FormData=dom.window.FormData;
+globalThis.localStorage=dom.window.localStorage;
+globalThis.BroadcastChannel=undefined;
+dom.window.HTMLElement.prototype.scrollIntoView=function(){};
+let saves=0;
+globalThis.fetch=(path,options={})=>{
+ if(path==='/api/admin/settings')saves++;
+ return realFetch(base+path,{...options,headers:{...options.headers,origin:process.env.APP_URL,cookie}});
+};
+async function until(condition){
+ for(let i=0;i<100;i++){if(condition())return;await new Promise(done=>setTimeout(done,10));}
+ assert.fail('Admin UI did not finish the expected action');
+}
+after(()=>{globalThis.fetch=realFetch;globalThis.FormData=originalFormData;globalThis.BroadcastChannel=originalChannel;delete globalThis.document;delete globalThis.localStorage;dom.window.close();server.close();});
+
+test('actual admin form saves settings to server and displays validation failures',async()=>{
+ const document=dom.window.document;
+ assert.ok(document.querySelector('#save-status'),'Save feedback element must exist in deployed HTML');
+ await import('../public/admin.js');
+ await until(()=>!document.querySelector('#dashboard').hidden);
+ const form=document.querySelector('#settings');
+ const values={name:'Valentines Night',date:'February 14, 2027, 8 PM Central',venue:'Nashville venue',age:'18+',price:'35.00',capacity:'150'};
+ for(const [key,value] of Object.entries(values))form.elements.namedItem(key).value=value;
+ form.elements.namedItem('sales').checked=true;
+ form.requestSubmit();
+ await until(()=>document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ assert.equal(saves,1);
+ const published=await (await realFetch(base+'/api/event')).json();
+ assert.equal(published.sales,true);assert.equal(published.price,3500);assert.equal(published.capacity,150);assert.equal(published.name,'Valentines Night');
+ assert.match(document.querySelector('#save-status').textContent,/Tickets are available to buy/);
+ await until(()=>!form.querySelector('button').disabled);
+ form.elements.namedItem('capacity').value='0';
+ form.requestSubmit();
+ await until(()=>document.querySelector('#save-status').textContent.includes('Set a ticket limit'));
+ assert.equal(saves,2);
+ assert.equal((await (await realFetch(base+'/api/event')).json()).capacity,150);
+});

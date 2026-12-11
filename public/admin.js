@@ -31,7 +31,7 @@ async function load(){
 function handle(selector,action){
  document.querySelector(selector).addEventListener('submit',async e=>{
   e.preventDefault();const button=e.target.querySelector('button[type="submit"],button');button.disabled=true;
-  const feedback=selector==='#settings'?saveStatus:status;feedback.textContent=selector==='#settings'?'Saving changes…':'Signing in…';
+  const feedback=selector==='#settings'?(saveStatus||status):status;feedback.textContent=selector==='#settings'?'Saving changes…':'Signing in…';
   try{await action();}catch(error){feedback.textContent=error.message;}finally{button.disabled=false;feedback.scrollIntoView({block:'nearest'});}
  });
 }
@@ -41,11 +41,11 @@ handle('#settings',async()=>{
  await api('/api/admin/settings',data);
  const published=await api('/api/event');
  if(Object.keys(data).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
- const view=availability(published);saveStatus.textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
+ const view=availability(published);(saveStatus||status).textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
  try{localStorage.setItem('event-updated',String(Date.now()));}catch{}
  if(typeof BroadcastChannel!=='undefined'){const channel=new BroadcastChannel('event-updates');channel.postMessage('saved');channel.close();}
  await load();
 });
-form.addEventListener('input',()=>{saveStatus.textContent='You have unsaved changes.';});
+form.addEventListener('input',()=>{(saveStatus||status).textContent='You have unsaved changes.';});
 document.querySelector('#logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{});status.textContent='Signed out.';await load();}catch(error){status.textContent=error.message;}});
 load();
