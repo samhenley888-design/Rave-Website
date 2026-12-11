@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { renderTicketEmail } from './ticket-email.js';
+import { confirmationLink } from './confirmation-link.js';
 
 export function createTicketing(db, settings, stripe) {
  db.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, quantity INTEGER NOT NULL, payload TEXT NOT NULL, session_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'held', created INTEGER NOT NULL);
@@ -51,9 +52,7 @@ export function createTicketing(db, settings, stripe) {
   }finally{reconciling=false;}
  }
  function queueEmail(order,event){
-  const link=new URL('/success',process.env.APP_URL||'https://nashvilleraves.com');
-  link.searchParams.set('session_id',order.id);
-  const {text,html,attachments}=renderTicketEmail(order,event,link.href);
+  const {text,html,attachments}=renderTicketEmail(order,event,confirmationLink(order.id));
   // Freeze recipient and content so retries always use the same payload.
   db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html,attachments}));
  }
