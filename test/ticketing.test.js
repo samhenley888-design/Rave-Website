@@ -26,7 +26,7 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
  process.env.APP_URL='https://nashvilleraves.com';
  process.env.RESEND_API_KEY='re_test';process.env.RESEND_FROM='Nashville Raves <tickets@nashvilleraves.com>';
  const {db,ticketing}=setup(null);
- const order={id:'cs_email',email:'buyer@example.com',code:'TESTCODE',quantity:2,total:5000};
+ const order={id:'cs_email',email:'buyer@example.com',buyer_name:'Alex Test',quantity:2,total:5000};
  ticketing.queueEmail(order,{name:'Test Rave',date:'Friday',venue:'Test venue',age:'18+'});
  ticketing.queueEmail(order,{name:'Changed name'});
  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM email_queue').get().n,1);
@@ -35,11 +35,12 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
   assert.equal(url,'https://api.resend.com/emails');calls++;
   if(calls===1){firstBody=options.body;firstKey=options.headers['Idempotency-Key'];throw Error('network timeout');}
   assert.equal(options.body,firstBody);assert.equal(options.headers['Idempotency-Key'],firstKey);
-  const payload=JSON.parse(options.body);assert.match(payload.text,/TESTCODE/);assert.match(payload.text,/Clear bags only/);assert.match(payload.subject,/Test Rave/);
+  const payload=JSON.parse(options.body);assert.match(payload.text,/Alex Test/);assert.match(payload.text,/printed guest list/);assert.ok(!payload.text.includes("Confirmation code"));assert.match(payload.text,/Clear bags only/);assert.match(payload.subject,/Test Rave/);
   assert.match(payload.text,/https:\/\/nashvilleraves\.com\/success\?session_id=cs_email/);
   assert.match(payload.html,/href="https:\/\/nashvilleraves\.com\/success\?session_id=cs_email"/);
   assert.match(payload.html,/View confirmation &amp; tickets/);
-  assert.match(payload.html,/ADMIT 2/);
+  assert.match(payload.html,/ADMIT 2/);assert.match(payload.html,/cid:personalized-ticket/);
+  assert.equal(payload.attachments[0].content_id,'personalized-ticket');const png=Buffer.from(payload.attachments[0].content,'base64');assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.equal(png.readUInt32BE(16),800);
   assert.match(payload.html,/\$50\.00 USD/);
   assert.match(payload.html,/Test venue/);
   return {ok:true,status:200,json:async()=>({id:'resend-message'})};

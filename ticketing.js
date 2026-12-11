@@ -53,9 +53,9 @@ export function createTicketing(db, settings, stripe) {
  function queueEmail(order,event){
   const link=new URL('/success',process.env.APP_URL||'https://nashvilleraves.com');
   link.searchParams.set('session_id',order.id);
-  const {text,html}=renderTicketEmail(order,event,link.href);
+  const {text,html,attachments}=renderTicketEmail(order,event,link.href);
   // Freeze recipient and content so retries always use the same payload.
-  db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html}));
+  db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html,attachments}));
  }
  let sending=false;
  async function sendEmails(fetchEmail=fetch){

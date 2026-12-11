@@ -24,7 +24,7 @@ quantity.addEventListener('change',()=>{if(event)updateTotal();});
 document.querySelector('#checkout').addEventListener('submit',async e=>{
  e.preventDefault();if(busy)return;busy=true;button.disabled=true;message.textContent='Opening secure checkout…';
  try{
-  const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({quantity:Number(quantity.value),rules:document.querySelector('#rules-agree').checked,price:event.price})});
+  const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({quantity:Number(quantity.value),name:document.querySelector('#buyer-name').value.trim(),email:document.querySelector('#buyer-email').value.trim(),rules:document.querySelector('#rules-agree').checked,price:event.price})});
   const data=await response.json();if(!response.ok)throw Error(data.error);location.assign(data.url);
  }catch(error){message.textContent=error.message;busy=false;await load();}
 });

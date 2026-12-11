@@ -12,6 +12,9 @@ const db = new DatabaseSync(resolve(dir, 'rave.db'));
 db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, email TEXT, quantity INTEGER, total INTEGER, code TEXT UNIQUE, used INTEGER DEFAULT 0, created TEXT DEFAULT CURRENT_TIMESTAMP);`);
+const orderColumns=new Set(db.prepare('PRAGMA table_info(orders)').all().map(column=>column.name));
+if(!orderColumns.has('buyer_name'))db.exec("ALTER TABLE orders ADD COLUMN buyer_name TEXT NOT NULL DEFAULT ''");
+if(!orderColumns.has('livemode'))db.exec('ALTER TABLE orders ADD COLUMN livemode INTEGER');
 db.prepare('INSERT OR IGNORE INTO settings VALUES (1, ?)').run(JSON.stringify({name:'AFTERGLOW',date:'Date to be announced',venue:'Location to be announced',age:'Age policy to be announced',price:2500,sales:false}));
 const settings = () => ({capacity:0,...JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value)});
 // Existing checkouts predate inventory holds. Pause new checkouts during migration.
@@ -45,7 +48,7 @@ export function fulfill(session){
  if(!Number.isInteger(quantity)||quantity<1||quantity>8) fail('Invalid payment quantity');
  db.exec('BEGIN IMMEDIATE');
  try{
- const inserted=db.prepare('INSERT OR IGNORE INTO orders (id,email,quantity,total,code) VALUES (?,?,?,?,?)').run(session.id,session.customer_details?.email||session.customer_email||'',quantity,session.amount_total,randomBytes(10).toString('hex').toUpperCase());
+ const inserted=db.prepare('INSERT OR IGNORE INTO orders (id,email,quantity,total,buyer_name,livemode) VALUES (?,?,?,?,?,?)').run(session.id,session.customer_details?.email||session.customer_email||'',quantity,session.amount_total,session.metadata.buyer_name||session.customer_details?.name||'',typeof session.livemode==='boolean'?Number(session.livemode):null);
  ticketing.settle(session);
  if(inserted.changes){
   const snapshot=session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings();
@@ -53,9 +56,9 @@ export function fulfill(session){
  }
  db.exec('COMMIT');
  }catch(error){db.exec('ROLLBACK');throw error;}
- return {...db.prepare('SELECT code,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
+ return {...db.prepare('SELECT buyer_name,email,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
 }
-const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/style.css':'style.css','/app.js':'app.js','/admin.js':'admin.js','/success.js':'success.js'};
+const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/admin.js':'admin.js','/success.js':'success.js'};
 export const server=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -83,6 +86,11 @@ export const server=http.createServer(async(req,res)=>{
  if(path.startsWith('/api/admin')){
   if(!authenticated(req))fail('Please sign in',401);
   if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
+  if(req.method==='GET'&&path==='/api/admin/guest-list'){
+   const mode=url.searchParams.get('mode')==='test'?0:1;
+   const orders=db.prepare('SELECT id,buyer_name,email,quantity,total,created,livemode FROM orders WHERE livemode=? OR livemode IS NULL ORDER BY buyer_name COLLATE NOCASE,email COLLATE NOCASE,created').all(mode);
+   return send(200,{event:settings(),mode:mode?'live':'test',generatedAt:new Date().toISOString(),orders});
+  }
   if(req.method==='POST'&&path==='/api/admin/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(authenticated(req).token);res.setHeader('Set-Cookie','session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');return send(200,{ok:true});}
   const data=req.method==='POST'?JSON.parse((await body(req)).toString()):{};
   if(req.method==='POST'&&path==='/api/admin/settings'){
@@ -98,21 +106,19 @@ export const server=http.createServer(async(req,res)=>{
    clean.inventoryStartsAt=settings().inventoryStartsAt||0;
    db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(clean));return send(200,{ok:true});
   }
-  if(req.method==='POST'&&path==='/api/admin/checkin'){
-   const order=db.prepare('SELECT * FROM orders WHERE code=?').get(String(data.code).trim().toUpperCase());
-   if(!order)fail('Ticket code not found',404);if(order.used)fail('This order has already checked in.',409);
-   db.prepare('UPDATE orders SET used=1 WHERE id=?').run(order.id);return send(200,{message:`Checked in ${order.quantity} guest(s).`});
-  }
+
  }
  if(req.method==='POST'&&path==='/api/checkout'){
   limit('checkout',100);
   const data=JSON.parse((await body(req)).toString());
   const event=settings();if(!ready()||!event.sales)fail('Ticket sales are not open yet.',503);
   if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
+  if(typeof data.name!=='string'||data.name.trim().length<2||data.name.trim().length>100||/[\x00-\x1f\x7f]/.test(data.name))fail('Enter your full name for the guest list (2?100 characters).');
+  if(typeof data.email!=='string'||data.email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email))fail('Enter a valid email address for your confirmation.');
   if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
   if(event.inventoryStartsAt>Date.now())fail('Sales are briefly paused while existing checkouts expire. Please try again shortly.',503);
   const checkoutOrigin=req.headers.origin;
-  const payload={mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
+  const payload={mode:'payment',customer_email:data.email.trim(),custom_text:{submit:{message:'Show your email confirmation at the door. Staff will match your name to the printed guest list. Everyone on an order must arrive together.'}},payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',buyer_name:data.name.trim(),quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
   const reservation=ticketing.reserve(data.quantity,payload);
   const session=await ticketing.createSession(reservation);
   return send(200,{url:session.url});

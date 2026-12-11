@@ -1,1 +1,1 @@
-{"name":"afterglow-rave","version":"1.0.0","private":true,"type":"module","engines":{"node":">=24 <25"},"scripts":{"start":"node --env-file-if-exists=.env server.js","test":"node --test"},"dependencies":{"stripe":"^20.0.0"}}
+{"name":"afterglow-rave","version":"1.0.0","private":true,"type":"module","engines":{"node":">=24 <25"},"scripts":{"start":"node --env-file-if-exists=.env server.js","test":"node --test"},"dependencies":{"@resvg/resvg-js":"^2.6.2","stripe":"^20.0.0"}}

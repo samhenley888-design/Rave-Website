@@ -1,6 +1,6 @@
 # AFTERGLOW rave tickets
 
-A responsive rave website with a password-protected organizer dashboard, editable event details and USD ticket prices, Stripe hosted checkout, printable confirmation codes, one-time order check-in, total ticket limits, and queued Resend purchase confirmations. AFTERGLOW, the $25 starting price, and event details are placeholders. Sales start closed.
+A responsive rave website with a password-protected organizer dashboard, editable event details and USD ticket prices, Stripe hosted checkout, required buyer names and emails, a printable guest list, personalized PNG email tickets, total ticket limits, and queued Resend purchase confirmations. AFTERGLOW, the $25 starting price, and event details are placeholders. Sales start closed.
 
 ## Run locally
 
@@ -33,11 +33,11 @@ Authenticate using your GitHub credential manager when prompted. Never commit `.
 ## Railway
 
 1. Create a Railway service from the GitHub repository. The included Dockerfile installs from the lockfile and runs Node 24. If this folder is inside a larger repository, set its Railway root directory accordingly.
-2. Attach a persistent volume at `/data` and set `DATA_DIR=/data`. Settings, admin sessions, orders, and check-in state live in SQLite on that volume. Use one replica and enable volume backups. Without the volume, deployments can lose all data.
+2. Attach a persistent volume at `/data` and set `DATA_DIR=/data`. Settings, admin sessions, orders, inventory holds, and the email queue live in SQLite on that volume. Use one replica and enable volume backups. Without the volume, deployments can lose all data.
 3. Generate a Railway public domain. Set `APP_URL` to its exact HTTPS origin (for example `https://your-service.up.railway.app`). The server binds to `0.0.0.0` and uses Railway's `PORT`.
 4. Set a strong, unique `ADMIN_PASSWORD` of at least 16 characters. Set `STRIPE_SECRET_KEY` privately in Railway variables. Do not put keys into the browser or source code.
 5. In Stripe, create a webhook pointing at `https://YOUR-DOMAIN/api/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, and `checkout.session.expired`. Set its signing secret as `STRIPE_WEBHOOK_SECRET` in Railway.
-6. Start with Stripe test keys and a test-mode webhook. Sign in at `/admin`, enter the actual name, date/time/time zone, full venue address, age policy, price, and total ticket limit, then open sales. Complete a test checkout and verify the code, dashboard order, and single-use check-in.
+6. Start with Stripe test keys and a test-mode webhook. Sign in at `/admin`, enter the actual name, date/time/time zone, full venue address, age policy, price, and total ticket limit, then open sales. Complete a test checkout and verify the named PNG email ticket, dashboard order, and sandbox printable list.
 7. Close sales, replace both Stripe keys with the matching live-mode credentials, verify the live webhook is reachable, and reopen sales when the event is ready.
 
 Railway volume documentation: https://docs.railway.com/volumes
@@ -50,17 +50,17 @@ Stripe checkout documentation: https://docs.stripe.com/payments/checkout
 
 - The server controls prices. Client price changes cannot change the charged amount. If the public price changed since the page loaded, the buyer must refresh.
 - Existing Stripe checkout sessions keep their original price for about 31 minutes. Pausing sales stops new checkouts; it does not cancel existing Stripe sessions.
-- Only verified paid Stripe sessions issue ticket codes. Webhook deliveries are idempotent; returning from checkout can also recover the ticket directly from Stripe.
+- Only verified paid Stripe sessions create paid orders and confirmation emails. Webhook deliveries are idempotent; returning from checkout can also recover the ticket directly from Stripe.
 - Buyers can save/print the confirmation page and receive a confirmation email through Resend. QR scanning is not included. The admin dashboard shows email queue status and the latest 500 orders. Sent means accepted by Resend, not guaranteed inbox delivery; inspect Resend logs for delivery or bounce status.
-- Each order admits its entire group together once. There is no partial group check-in.
-- Refunds/disputes are managed in Stripe and do not automatically revoke codes in this version. Staff must check Stripe refund status before admitting a refunded order.
+- Door entry is handled on paper: staff match the buyer name and email against the confirmation, then cross off the row. Each order lists its ticket quantity; everyone on an order arrives together. There is no digital door check-in endpoint.
+- Refunds/disputes are managed in Stripe and do not automatically remove rows from the printed list. Review refunds in Stripe and mark them on the list before admitting guests.
 - Set the total ticket limit in the admin dashboard. Paid tickets plus checkout holds cannot exceed that limit. Refunds do not automatically restore inventory. There are no automatic taxes, discount codes, or added buyer fees.
 - Login sessions last eight hours. A shared admin password and global request limits suit a small single-instance site; no multi-user roles or password-reset email is included.
 - Add the organizer's contact details and applicable ticket/refund terms before public launch.
 
 ## Verification
 
-Run `npm.cmd test`. Tests use an isolated local SQLite database and cover access control, origin checks, price validation, closed sales, invalid webhooks, duplicate payment fulfillment, and one-time check-in. Live Stripe checkout still requires your own test credentials and a test purchase.
+Run `npm.cmd test`. Tests use an isolated local SQLite database and cover access control, origin checks, price validation, closed sales, invalid webhooks, duplicate payment fulfillment, name/email validation, full guest-list exports, and personalized PNG email attachments. Live Stripe checkout still requires your own test credentials and a test purchase.
 
 ## Ticket inventory
 
@@ -77,9 +77,9 @@ On the first upgrade of an existing installation, the limit starts at 0: set the
 3. Create a Resend API key with Sending access for that domain. Add it privately in Railway as `RESEND_API_KEY`.
 4. Add `RESEND_FROM=Nashville Raves <tickets@nashvilleraves.com>` in Railway. You do not need a separate mailbox to use that sender once the domain is verified. Optionally set `RESEND_REPLY_TO` to an existing inbox you monitor; sending configuration alone does not create an inbox for replies.
 5. Deploy the Railway variables. The admin page reports whether both Resend variables are configured.
-6. Make a Stripe sandbox purchase with an email address you control. Confirm the email contains the event details, ticket quantity, amount paid, confirmation code, entry instructions, and venue rules. Confirm the admin email status is Sent and check actual delivery in Resend.
+6. Make a Stripe sandbox purchase with an email address you control. Confirm the email contains the event details, ticket quantity, amount paid, buyer name, personalized ticket image, entry instructions, and venue rules. Confirm the admin email status is Sent and check actual delivery in Resend.
 
-Confirmed purchases are saved and queued in the same database transaction. Webhook retries and the success-page fallback do not create duplicate emails. The queue runs every 15 seconds; failed sends retry after at least 60 seconds, using a stable Resend idempotency key and payload. Missing credentials leave messages queued until configured. Uncertain sends stop retrying after 23 hours and show Review in admin: inspect Resend logs before manually sending the existing ticket code. There is no automatic email delivery webhook or bounce handling in this version.
+Confirmed purchases are saved and queued in the same database transaction. Webhook retries and the success-page fallback do not create duplicate emails. The queue runs every 15 seconds; failed sends retry after at least 60 seconds, using a stable Resend idempotency key and payload. Missing credentials leave messages queued until configured. Uncertain sends stop retrying after 23 hours and show Review in admin: inspect Resend logs before manually sending the existing payment confirmation. There is no automatic email delivery webhook or bounce handling in this version.
 
 Keep the Railway volume mounted at `/data`, `DATA_DIR=/data`, and one service replica: orders, inventory holds, and the email queue must persist through deployments. Do not commit API keys to GitHub.
 
@@ -87,4 +87,14 @@ Purchase emails include a View confirmation & tickets button and a plain-text li
 
 ## Valentine's edition design
 
-The public site uses a black, red, and pink flyer theme with a fractured-heart illustration, mobile layouts, reduced-motion support, a copy-event-link button, and expandable entry FAQs. Actual event name, date, venue, age policy, and price remain controlled in admin; the theme does not set an event date or age requirement. New confirmation emails contain a complete ticket in the email body: event details, paid amount, guest count, and entry code, with a link to the matching printable ticket page. Emails use inline styles and presentation tables with a plain-text alternative. No PDF attachment is needed to show the ticket at the door. Existing queued messages keep their original template for safe retries.
+The public site uses a black, red, and pink flyer theme with a fractured-heart illustration, mobile layouts, reduced-motion support, a copy-event-link button, and expandable entry FAQs. Actual event name, date, venue, age policy, and price remain controlled in admin; the theme does not set an event date or age requirement. New confirmation emails contain a complete ticket in the email body: event details, paid amount, guest count, and buyer name, with a link to the matching printable ticket page. Emails use inline styles and presentation tables with a plain-text alternative. No PDF attachment is needed to show the ticket at the door. Existing queued messages keep their original template for safe retries.
+
+## Paper guest-list entry
+
+Checkout requires a full name (2?100 characters) and a valid email before creating a Stripe session. The name is saved in signed Stripe session metadata so the guest-list name does not depend on the cardholder name. The supplied email is passed to Stripe; the confirmed checkout email is stored with the paid order. Name, email, quantity, and paid amount appear on the emailed PNG ticket and in text. Guests are told to show their confirmation email at the door. All guests on an order enter together under the buyer's name.
+
+Open **Admin ? Printable guest list ? Open / print live guest list**. This prints all orders, not just the dashboard's latest 500, sorted by buyer name. Each row has a paper checkbox, buyer name, email, guest count, amount paid, and notes. Sandbox orders have a separate list. Legacy orders whose payment mode was not recorded are included with a warning to verify them in Stripe; missing names are marked for email matching. No existing orders are deleted by this update.
+
+Refresh and print the list close to doors opening. A printed copy will not include later purchases. Staff cross names off by hand; software no longer checks guests in or rejects duplicate codes. Existing internal legacy code fields are retained only to preserve older data. New orders do not generate entry codes. Test orders still affect inventory counts if tests and live sales share the same database; use separate databases before launch.
+
+Ticket images are rendered locally using resvg, attached inline as PNGs with a Content-ID, and referenced in the email HTML. No external image host is required. The Dockerfile installs DejaVu fonts for Linux rendering. The image, HTML, and plain-text payment confirmation are frozen in the queue for safe retries. The new template applies to newly queued purchases; previously attempted messages keep their exact payload to avoid duplicate sends or idempotency errors. Verify actual delivery through Resend after deploying.
