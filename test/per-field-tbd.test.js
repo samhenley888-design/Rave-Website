@@ -97,3 +97,33 @@ test('the old all-or-nothing detailsTbd request still marks every field TBD',asy
  assert.equal((await post('/api/admin/settings',{...full,detailsTbd:false},true)).status,200);
  assert.equal((await event()).priceTbd,false);
 });
+
+test('a TBD venue or age never exposes the saved venue, address or age outside admin',async()=>{
+ const secretVenue='Secret Warehouse 42 Hidden Road',secretAge='SecretAge 21+';
+ assert.equal((await save({venue:secretVenue,age:secretAge,venueTbd:false,ageTbd:false})).status,200);
+ assert.equal((await save({venueTbd:true,ageTbd:true,dateTbd:false,timeTbd:false,priceTbd:false})).status,200);
+ const response=await get('/api/event');
+ const text=await response.text();
+ assert.equal(response.status,200);
+ assert.ok(!text.includes(secretVenue),'saved venue must not appear in /api/event');
+ assert.ok(!text.includes('Hidden Road'));
+ assert.ok(!text.includes(secretAge),'saved age must not appear in /api/event');
+ const e=JSON.parse(text);
+ assert.equal(e.venue,'TBD');assert.equal(e.age,'TBD');
+ // Admin still sees the saved values.
+ const admin=JSON.stringify(await (await get('/api/admin',true)).json());
+ assert.ok(admin.includes(secretVenue));assert.ok(admin.includes(secretAge));
+ // Guest list data (admin only) uses the public view too.
+ assert.ok(!JSON.stringify(await (await get('/api/admin/guest-list',true)).json()).includes(secretVenue));
+ // Free test order confirmation data and its queued email.
+ await save({venue:secretVenue,age:secretAge,venueTbd:true,ageTbd:true,testMode:true,sales:true});
+ const bought=await post('/api/checkout',buyer({price:null}));
+ assert.equal(bought.status,200);
+ const id=new URL((await bought.json()).url).searchParams.get('session_id');
+ const ticket=await (await get('/api/ticket?session_id='+id)).text();
+ assert.ok(!ticket.includes(secretVenue));assert.ok(!ticket.includes(secretAge));
+ const queued=db.prepare('SELECT payload FROM email_queue WHERE order_id=?').get(id).payload;
+ assert.ok(!queued.includes(secretVenue));assert.ok(!queued.includes(secretAge));
+ await save({venue:secretVenue,age:secretAge,venueTbd:false,ageTbd:false,testMode:false,sales:false});
+ assert.equal((await event()).venue,secretVenue);
+});
