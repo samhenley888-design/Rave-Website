@@ -110,6 +110,19 @@ test('admin saves immediately update public event details, price, capacity and s
  assert.equal((await (await request('/api/event')).json()).capacity,100);
  assert.equal((await request('/availability.js')).status,200);
 });
+test('Stripe rejection is explained privately and does not consume inventory',async(t)=>{
+ const before=await (await request('/api/event')).json();
+ t.mock.method(stripe.checkout.sessions,'create',async()=>{throw Object.assign(Error('Invalid API Key: sk_live_private123'),{type:'StripeAuthenticationError',requestId:'req_failure'});});
+ const response=await request('/api/checkout',{quantity:1,rules:true,price:before.price,name:'Jordan Guest',email:'buyer@example.com'});
+ assert.equal(response.status,503);
+ const publicError=await response.json();assert.ok(!JSON.stringify(publicError).includes('private123'));
+ const after=await (await request('/api/event')).json();assert.equal(after.remaining,before.remaining);
+ const admin=await (await request('/api/admin',undefined,true)).json();assert.match(admin.checkoutIssue.message,/rejected the API key/);assert.equal(admin.checkoutIssue.requestId,'req_failure');
+ assert.ok(!('checkoutIssue' in after));
+ t.mock.method(stripe.checkout.sessions,'create',async()=>({id:'cs_test_recovered_checkout',url:'https://checkout.stripe.com/test'}));
+ assert.equal((await request('/api/checkout',{quantity:1,rules:true,price:before.price,name:'Jordan Guest',email:'buyer@example.com'})).status,200);
+ assert.equal((await (await request('/api/admin',undefined,true)).json()).checkoutIssue,null);
+});
 test('printable list includes every paid order, sorts names, and flags legacy records',async()=>{
  const database=new DatabaseSync(resolve(process.env.DATA_DIR,'rave.db'));
  const insert=database.prepare('INSERT INTO orders (id,buyer_name,email,quantity,total,livemode) VALUES (?,?,?,?,?,?)');

@@ -18,6 +18,8 @@ function showEvent(data){
  const stock=data.inventory,view=availability({...data.event,...stock,ready:data.ready});
  document.querySelector('#public-status').textContent=`Public ticket section: ${view.label}. ${!data.event.sales?'Select “Tickets available for purchase” and save to open sales.':view.message}`;
  document.querySelector('#payment-status').textContent=data.ready?'Stripe keys configured.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
+ const issue=data.checkoutIssue;document.querySelector('#checkout-issue').hidden=!issue;
+ if(issue){document.querySelector('#checkout-error-message').textContent=issue.message;document.querySelector('#checkout-error-action').textContent=issue.action;document.querySelector('#checkout-error-reference').textContent=[issue.type,issue.code,issue.parameter,issue.requestId,issue.at].filter(Boolean).join(' | ');}
  document.querySelector('#inventory-status').textContent=`${stock.sold} sold / ${stock.capacity} limit · ${stock.held} held in checkout · ${stock.remaining} available`;
  document.querySelector('#storage-status').textContent=data.storage?.railway&&!data.storage.persistent?'Deployment storage needs setup: attach a Railway volume at /data and set DATA_DIR=/data. Without persistent storage, saved settings and orders can be lost on redeploy.':'';
  document.querySelector('#email-status').textContent=data.emailReady?'Resend configured. Check delivery in Resend.':'Emails are queued until RESEND_API_KEY and RESEND_FROM are configured.';

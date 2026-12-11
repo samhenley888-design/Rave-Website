@@ -1,3 +1,4 @@
+import { describeCheckoutError } from './checkout-error.js';
 import { formatEventDate } from './public/event-date.js';
 import http from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -10,6 +11,7 @@ import { createTicketing } from './ticketing.js';
 const dir = resolve(process.env.DATA_DIR || './data');
 mkdirSync(dir, { recursive: true });
 const db = new DatabaseSync(resolve(dir, 'rave.db'));
+db.exec('CREATE TABLE IF NOT EXISTS checkout_issue (id INTEGER PRIMARY KEY, details TEXT NOT NULL)');
 db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, email TEXT, quantity INTEGER, total INTEGER, code TEXT UNIQUE, used INTEGER DEFAULT 0, created TEXT DEFAULT CURRENT_TIMESTAMP);`);
@@ -28,7 +30,7 @@ if(initialSettings.capacity===undefined){
  initialSettings.inventoryStartsAt=initialSettings.sales?Date.now()+31*60000:0;
  db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(initialSettings));
 }
-export const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+export const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY.trim()) : null;
 export const ticketing=createTicketing(db,settings,stripe);
 const origin = new URL(process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://nashvilleraves.com' : 'http://localhost:3000')).origin;
 // Explicit trusted domains: never trust a caller's Host or forwarded headers.
@@ -72,7 +74,7 @@ export const server=http.createServer(async(req,res)=>{
  if(req.method==='GET'&&path==='/api/health')return send(200,{ok:true});
  if(req.method==='POST'&&path==='/api/webhook'){
   if(!ready())fail('Payments not configured',503);
-  const raw=await body(req);let event;try{event=stripe.webhooks.constructEvent(raw,req.headers['stripe-signature'],process.env.STRIPE_WEBHOOK_SECRET);}catch{fail('Invalid signature');}
+  const raw=await body(req);let event;try{event=stripe.webhooks.constructEvent(raw,req.headers['stripe-signature'],process.env.STRIPE_WEBHOOK_SECRET.trim());}catch{fail('Invalid signature');}
   if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type))fulfill(event.data.object);
   if(event.type==='checkout.session.expired')ticketing.settle(event.data.object);
   return send(200,{received:true});
@@ -89,7 +91,7 @@ export const server=http.createServer(async(req,res)=>{
  }
  if(path.startsWith('/api/admin')){
   if(!authenticated(req))fail('Please sign in',401);
-  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),storage,inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
+  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),storage,checkoutIssue:JSON.parse(db.prepare('SELECT details FROM checkout_issue WHERE id=1').get()?.details||'null'),inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
   if(req.method==='GET'&&path==='/api/admin/guest-list'){
    const mode=url.searchParams.get('mode')==='test'?0:1;
    const orders=db.prepare('SELECT id,buyer_name,email,quantity,total,created,livemode FROM orders WHERE livemode=? OR livemode IS NULL ORDER BY buyer_name COLLATE NOCASE,email COLLATE NOCASE,created').all(mode);
@@ -128,7 +130,15 @@ export const server=http.createServer(async(req,res)=>{
   const checkoutOrigin=req.headers.origin;
   const payload={mode:'payment',customer_email:data.email.trim(),custom_text:{submit:{message:'Show your email confirmation at the door. Staff will match your name to the printed guest list. Everyone on an order must arrive together.'}},payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',buyer_name:data.name.trim(),quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
   const reservation=ticketing.reserve(data.quantity,payload);
-  const session=await ticketing.createSession(reservation);
+  let session;
+  try{session=await ticketing.createSession(reservation);}
+  catch(error){
+   const issue=describeCheckoutError(error);
+   db.prepare('INSERT OR REPLACE INTO checkout_issue (id,details) VALUES (1,?)').run(JSON.stringify(issue));
+   console.error('Checkout creation failed:',JSON.stringify(issue));
+   fail('Unable to open secure checkout. The organizer can see the reason in admin under Checkout issue.',503);
+  }
+  db.prepare('DELETE FROM checkout_issue WHERE id=1').run();
   return send(200,{url:session.url});
  }
  if(req.method==='GET'&&path==='/api/ticket'){
