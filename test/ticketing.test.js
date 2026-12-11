@@ -35,7 +35,7 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
   assert.equal(url,'https://api.resend.com/emails');calls++;
   if(calls===1){firstBody=options.body;firstKey=options.headers['Idempotency-Key'];throw Error('network timeout');}
   assert.equal(options.body,firstBody);assert.equal(options.headers['Idempotency-Key'],firstKey);
-  const payload=JSON.parse(options.body);assert.match(payload.text,/Alex Test/);assert.match(payload.text,/printed guest list/);assert.ok(!payload.text.includes("Confirmation code"));assert.match(payload.text,/Clear bags only/);assert.match(payload.subject,/Test Rave/);
+  const payload=JSON.parse(options.body);assert.match(payload.text,/Alex Test/);assert.match(payload.text,/one QR ticket per guest/);assert.ok(!payload.text.includes("Confirmation code"));assert.match(payload.text,/Clear bags only/);assert.match(payload.subject,/Test Rave/);
   assert.match(payload.text,/https:\/\/nashvilleraves\.com\/success\?session_id=cs_email/);
   assert.match(payload.html,/href="https:\/\/nashvilleraves\.com\/success\?session_id=cs_email"/);
   assert.match(payload.html,/View confirmation &amp; tickets/);

@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import jsQR from 'jsqr';
+import { PNG } from 'pngjs';
+import { createAdmissions } from '../admissions.js';
+import { renderTicketImage } from '../ticket-image.js';
+
+test('QR on the actual ticket image decodes, tokens persist, and each admission is single-use across connections',()=>{
+ const file=join(mkdtempSync(join(tmpdir(),'raves-admission-')),'test.db');
+ const db=new DatabaseSync(file);
+ db.exec('CREATE TABLE orders (id TEXT PRIMARY KEY,quantity INTEGER,buyer_name TEXT,livemode INTEGER)');
+ db.exec("INSERT INTO orders VALUES ('order',2,'Alex Test',1),('sandbox',1,'Test Guest',0)");
+ const admissions=createAdmissions(db),order={id:'order',quantity:2,buyer_name:'Alex Test',email:'test@example.com',total:600};
+ const tickets=admissions.issue(order);assert.equal(tickets.length,2);assert.notEqual(tickets[0].token,tickets[1].token);
+ assert.deepEqual(admissions.issue(order),tickets);
+ const png=PNG.sync.read(renderTicketImage(order,{name:'Nashville Raves',date:'Saturday',venue:'Test venue',age:'18+'},tickets[0]));
+ const decoded=jsQR(new Uint8ClampedArray(png.data),png.width,png.height);
+ assert.equal(decoded.data,'NR1:'+tickets[0].token);
+ const other=new DatabaseSync(file),second=createAdmissions(other);
+ assert.equal(admissions.check(tickets[0].token,1).status,'admitted');
+ assert.equal(second.check(tickets[0].token,1).status,'used');
+ assert.equal(second.check(tickets[1].token,1).status,'admitted');
+ const sandbox=admissions.issue({id:'sandbox',quantity:1})[0];
+ assert.equal(admissions.check(sandbox.token,1).status,'wrong-mode');
+ assert.equal(admissions.check(sandbox.token,0).status,'admitted');
+ assert.equal(admissions.check('bad',1).status,'invalid');
+ other.close();db.close();
+ const reopened=new DatabaseSync(file);assert.equal(createAdmissions(reopened).check(tickets[0].token,1).status,'used');reopened.close();
+});

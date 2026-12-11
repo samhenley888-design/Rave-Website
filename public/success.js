@@ -4,11 +4,14 @@ async function load(){try{
  const response=await fetch(`/api/ticket?session_id=${encodeURIComponent(id||'')}`);
  const data=await response.json();if(!response.ok)throw Error(data.error);
  document.querySelector('#heading').textContent='YOUR TICKET.';
- document.querySelector('#message').textContent='Payment confirmed. Be ready to show your email confirmation at the door. Staff will match your name and email to the printed guest list and cross your name off. Everyone on this order must arrive together.';
+ document.querySelector('#message').textContent='Payment confirmed. Show one QR code per guest at the door. Each code works once. Guests may arrive separately. Keep your codes private.';
  if(data.event)document.querySelector('#ticket-event').textContent=`${data.event.name}\n${data.event.date}\n${data.event.venue}\nAge policy: ${data.event.age}`;
  document.querySelector('#code-label').hidden=false;
  document.querySelector('#ticket').textContent=data.buyer_name||'Name missing ? contact the organizer';
  document.querySelector('#details').textContent=`${data.email} ? ADMIT ${data.quantity} · $${(data.total/100).toFixed(2)} USD PAID`;
+ const tickets=document.createElement('section');
+ for(const ticket of data.tickets||[]){const heading=document.createElement('h2');heading.textContent=`Ticket ${ticket.ordinal} of ${data.quantity}${ticket.checked_at?' ? already checked in':''}`;const image=document.createElement('img');image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(ticket.qr);image.alt=`QR code for ticket ${ticket.ordinal}`;image.width=320;image.height=320;tickets.append(heading,image);}
+ document.querySelector('#details').after(tickets);
  document.querySelector('#print').hidden=false;
 }catch(error){document.querySelector('#heading').textContent='Check your ticket status';document.querySelector('#message').textContent=error.message;}}
 load();

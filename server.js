@@ -7,6 +7,8 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import Stripe from 'stripe';
 import { createTicketing } from './ticketing.js';
+import { createAdmissions } from './admissions.js';
+import { qrSvg } from './qr.js';
 
 const dir = resolve(process.env.DATA_DIR || './data');
 mkdirSync(dir, { recursive: true });
@@ -32,6 +34,9 @@ if(initialSettings.capacity===undefined){
 }
 export const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY.trim()) : null;
 export const ticketing=createTicketing(db,settings,stripe);
+const admissions=createAdmissions(db);
+// Upgrade paid orders without changing their inventory or sending unsolicited emails.
+for(const order of db.prepare('SELECT id,quantity FROM orders').all())admissions.issue(order);
 const origin = new URL(process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://nashvilleraves.com' : 'http://localhost:3000')).origin;
 // Explicit trusted domains: never trust a caller's Host or forwarded headers.
 const allowedOrigins = new Set([origin, 'https://nashvilleraves.com', 'https://www.nashvilleraves.com']);
@@ -62,15 +67,17 @@ export function fulfill(session){
  }
  db.exec('COMMIT');
  }catch(error){db.exec('ROLLBACK');throw error;}
- return {...db.prepare('SELECT buyer_name,email,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
+ const order=db.prepare('SELECT id,buyer_name,email,quantity,total FROM orders WHERE id=?').get(session.id);
+ return {...order,tickets:admissions.issue(order).map(ticket=>({...ticket,qr:qrSvg(ticket.token)})),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
 }
-const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/availability.js':'availability.js','/event-date.js':'event-date.js','/admin.js':'admin.js','/success.js':'success.js'};
+const files={'/scan':'scan.html','/scan.js':'scan.js','/scan.css':'scan.css','/scan.webmanifest':'scan.webmanifest','/scan-icon.svg':'scan-icon.svg','/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/availability.js':'availability.js','/event-date.js':'event-date.js','/admin.js':'admin.js','/success.js':'success.js'};
 export const server=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
  const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
  try{
  const url=new URL(req.url,origin), path=url.pathname;
+ if(req.method==='GET'&&path==='/jsqr.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(readFileSync(new URL('./node_modules/jsqr/dist/jsQR.js',import.meta.url)));}
  if(req.method==='GET'&&path==='/api/health')return send(200,{ok:true});
  if(req.method==='POST'&&path==='/api/webhook'){
   if(!ready())fail('Payments not configured',503);
@@ -81,6 +88,37 @@ export const server=http.createServer(async(req,res)=>{
  }
  if(req.method==='POST' && !allowedOrigins.has(req.headers.origin))fail('Invalid request origin. Open the admin page on nashvilleraves.com or the configured APP_URL.',403);
  if(req.method==='GET'&&path==='/api/event')return send(200,{...settings(),...ticketing.inventory(),ready:ready()});
+ if(path.startsWith('/api/scan')){
+  const secret=process.env.SCAN_PASSWORD||'';
+  const token=(req.headers.cookie||'').match(/(?:^|; )door=([a-f0-9]{64})(?:;|$)/)?.[1];
+  const session=token&&db.prepare('SELECT token FROM door_sessions WHERE token=? AND expires>?').get(hash(token).toString('hex'),Date.now());
+  if(path==='/api/scan/login'&&req.method==='POST'){
+   limit('door-login',30);
+   if(secret.length<16)fail('Organizer must set SCAN_PASSWORD to at least 16 characters in Railway.',503);
+   const data=JSON.parse((await body(req)).toString());
+   if(typeof data.password!=='string'||!timingSafeEqual(hash(data.password),hash(secret)))fail('Incorrect staff password',401);
+   const value=randomBytes(32).toString('hex');
+   db.prepare('DELETE FROM door_sessions WHERE expires<?').run(Date.now());
+   db.prepare('INSERT INTO door_sessions VALUES (?,?)').run(hash(value).toString('hex'),Date.now()+12*3600000);
+   res.setHeader('Set-Cookie',`door=${value}; HttpOnly; SameSite=Strict; Path=/api/scan; Max-Age=43200${req.headers.origin.startsWith('https:')?'; Secure':''}`);
+   return send(200,{ok:true});
+  }
+  if(!session)fail('Sign in with the staff password.',401);
+  if(path==='/api/scan/session'&&req.method==='GET')return send(200,{ok:true});
+  if(path==='/api/scan/logout'&&req.method==='POST'){
+   db.prepare('DELETE FROM door_sessions WHERE token=?').run(session.token);
+   res.setHeader('Set-Cookie','door=; HttpOnly; SameSite=Strict; Path=/api/scan; Max-Age=0');return send(200,{ok:true});
+  }
+  const data=req.method==='POST'?JSON.parse((await body(req)).toString()):{};
+  if(path==='/api/scan/check'&&req.method==='POST')return send(200,admissions.check(data.token,data.test===true?0:1));
+  if(path==='/api/scan/search'&&req.method==='POST'){
+   if(typeof data.query!=='string'||data.query.trim().length<3||data.query.length>100)fail('Enter at least 3 characters of a name or email.');
+   const query='%'+data.query.trim().replace(/[\\%_]/g,'\\$&')+'%';
+   const rows=db.prepare("SELECT admissions.token,admissions.ordinal,admissions.checked_at,orders.buyer_name,orders.email FROM admissions JOIN orders ON orders.id=admissions.order_id WHERE orders.livemode=? AND (orders.buyer_name LIKE ? ESCAPE '\\' OR orders.email LIKE ? ESCAPE '\\') ORDER BY orders.created DESC,admissions.ordinal LIMIT 50").all(data.test===true?0:1,query,query);
+   return send(200,{tickets:rows});
+  }
+  return send(404,{error:'Not found'});
+ }
  if(req.method==='POST'&&path==='/api/login'){
   limit('login',30);
   if(password.length<16)fail('Set an ADMIN_PASSWORD of at least 16 characters on the server.',503);
@@ -140,7 +178,7 @@ export const server=http.createServer(async(req,res)=>{
   if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
   if(event.inventoryStartsAt>Date.now())fail('Sales are briefly paused while existing checkouts expire. Please try again shortly.',503);
   const checkoutOrigin=req.headers.origin;
-  const payload={mode:'payment',customer_email:data.email.trim(),custom_text:{submit:{message:'Show your email confirmation at the door. Staff will match your name to the printed guest list. Everyone on an order must arrive together.'}},payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',buyer_name:data.name.trim(),quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
+  const payload={mode:'payment',customer_email:data.email.trim(),custom_text:{submit:{message:'Show one ticket QR code per guest at the door. Each code admits one person once. Guests may arrive separately.'}},payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',buyer_name:data.name.trim(),quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
   const reservation=ticketing.reserve(data.quantity,payload);
   let session;
   try{session=await ticketing.createSession(reservation);}
@@ -159,7 +197,7 @@ export const server=http.createServer(async(req,res)=>{
   const order=fulfill(await stripe.checkout.sessions.retrieve(id));if(!order)fail('Payment is not confirmed yet. Please refresh shortly.',409);
   return send(200,order);
  }
- if(req.method==='GET'&&files[path]){const file=files[path];res.writeHead(200,{'Content-Type':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'text/html; charset=utf-8'});return res.end(readFileSync(new URL(`./public/${file}`,import.meta.url)));}
+ if(req.method==='GET'&&files[path]){const file=files[path];res.writeHead(200,{'Content-Type':file.endsWith('.webmanifest')?'application/manifest+json':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'text/html; charset=utf-8'});return res.end(readFileSync(new URL(`./public/${file}`,import.meta.url)));}
  send(404,{error:'Not found'});
  }catch(error){const status=error.status|| (error instanceof SyntaxError?400:500);if(status===500)console.error('Request failed:',error.type||error.name);send(status,{error:status===500?'Something went wrong. Please try again.':error.message});}
 });

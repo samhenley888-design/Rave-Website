@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { renderTicketEmail } from './ticket-email.js';
 import { confirmationLink } from './confirmation-link.js';
+import { createAdmissions } from './admissions.js';
 
 export function createTicketing(db, settings, stripe) {
+ const admissions=createAdmissions(db);
  db.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, quantity INTEGER NOT NULL, payload TEXT NOT NULL, session_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'held', created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS email_queue (order_id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', first_attempt INTEGER, next_attempt INTEGER DEFAULT 0, provider_id TEXT, error TEXT);`);
  const emailReady=()=>Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM);
@@ -52,7 +54,7 @@ export function createTicketing(db, settings, stripe) {
   }finally{reconciling=false;}
  }
  function queueEmail(order,event){
-  const {text,html,attachments}=renderTicketEmail(order,event,confirmationLink(order.id));
+  const {text,html,attachments}=renderTicketEmail({...order,tickets:admissions.issue(order)},event,confirmationLink(order.id));
   // Freeze recipient and content so retries always use the same payload.
   db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html,attachments}));
  }

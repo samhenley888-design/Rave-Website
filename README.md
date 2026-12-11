@@ -52,7 +52,7 @@ Stripe checkout documentation: https://docs.stripe.com/payments/checkout
 - Existing Stripe checkout sessions keep their original price for about 31 minutes. Pausing sales stops new checkouts; it does not cancel existing Stripe sessions.
 - Only verified paid Stripe sessions create paid orders and confirmation emails. Webhook deliveries are idempotent; returning from checkout can also recover the ticket directly from Stripe.
 - Buyers can save/print the confirmation page and receive a confirmation email through Resend. QR scanning is not included. The admin dashboard shows email queue status and the latest 500 orders. Sent means accepted by Resend, not guaranteed inbox delivery; inspect Resend logs for delivery or bounce status.
-- Door entry is handled on paper: staff match the buyer name and email against the confirmation, then cross off the row. Each order lists its ticket quantity; everyone on an order arrives together. There is no digital door check-in endpoint.
+- Door entry uses /scan with a separate staff password and one QR code per admission. The printable list remains an emergency backup; paper marks do not sync with digital check-ins.
 - Refunds/disputes are managed in Stripe and do not automatically remove rows from the printed list. Review refunds in Stripe and mark them on the list before admitting guests.
 - Set the total ticket limit in the admin dashboard. Paid tickets plus checkout holds cannot exceed that limit. Refunds do not automatically restore inventory. There are no automatic taxes, discount codes, or added buyer fees.
 - Login sessions last eight hours. A shared admin password and global request limits suit a small single-instance site; no multi-user roles or password-reset email is included.
@@ -104,3 +104,16 @@ Ticket images are rendered locally using resvg, attached inline as PNGs with a C
 Admin saves return the stored event and the browser verifies it against the public API before reporting success. Errors appear next to Save changes. Admin and the public page share the same ticket-availability labels. Enable Tickets available for purchase and save to open sales; saving prices/details alone does not open sales. Public tabs refresh on an admin-save notification, when focused again, and every five seconds while visible. Fetches bypass caches.
 
 If settings revert after a Railway deployment, verify that a volume is mounted at /data and DATA_DIR=/data. The admin screen warns when Railway is detected but the configured database path is outside its declared volume. Keep one replica. Existing settings cannot be recovered from deleted ephemeral storage by this application.
+
+
+## Single-use QR tickets and door scanner
+
+Set `SCAN_PASSWORD` in Railway to a unique password of at least 16 characters. Staff open `https://nashvilleraves.com/scan`, sign in, and allow camera access in Safari or Chrome. Add the page to the home screen for quick access. Staff sessions last 12 hours and cannot access admin settings. Use a different password from ADMIN_PASSWORD.
+
+Each paid admission receives a random QR token, an individual PNG ticket in the email, and a QR on the confirmation page. One order of three tickets gets three independent codes. The first successful online scan atomically records admission; subsequent scans return the original check-in time. Keep codes private: screenshots cannot be prevented, and the first person to present the code can use it. Sandbox practice is explicitly separate from live admission. Legacy orders without a recorded Stripe mode are not accepted by the scanner.
+
+Existing paid orders receive codes automatically on deployment; existing emails are not edited or resent. Their confirmation-page links display the new QR tickets. Frozen queued emails retain their old content, but their confirmation pages show codes. Name/email lookup supports existing paid orders at the door.
+
+Use one Railway replica with the persistent /data volume and DATA_DIR=/data. Internet is required for admission; no offline acceptance or check-in caching is used. Do not run disconnected replicas with separate databases. Printed lists are an emergency fallback and do not synchronize with QR check-ins. Refunds currently require organizer review; Stripe refunds do not automatically revoke these tickets.
+
+Before opening doors: use sandbox practice to scan a sandbox ticket, verify a repeat scan is rejected, verify the same result on a second phone, then turn practice mode off. Physical camera and email-client rendering must be tested on the staff phones; automated tests cover QR decoding, duplicate check-ins, authentication and email payloads.

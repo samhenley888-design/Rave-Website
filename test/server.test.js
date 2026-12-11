@@ -7,6 +7,7 @@ import { availability } from '../public/availability.js';
 process.env.NODE_ENV='test';
 process.env.DATA_DIR=mkdtempSync(resolve('./data-test-'));
 process.env.ADMIN_PASSWORD='test-password-long-enough';
+process.env.SCAN_PASSWORD='separate-door-password-long';
 process.env.APP_URL='http://localhost:3000';
 process.env.STRIPE_SECRET_KEY='sk_test_placeholder';
 process.env.STRIPE_WEBHOOK_SECRET='whsec_testing';
@@ -18,6 +19,32 @@ async function request(path,data,authorized=false,origin='http://localhost:3000'
  return fetch(base+path,{method:data===undefined?'GET':'POST',headers:{origin,'Content-Type':'application/json',...(authorized?{cookie}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});
 }
 after(()=>server.close());
+
+test('door access is isolated, live scans admit once under concurrent requests, and lookup is protected',async()=>{
+ assert.equal((await request('/scan')).status,200);
+ assert.equal((await request('/jsqr.js')).status,200);
+ assert.equal((await request('/api/scan/session')).status,401);
+ assert.equal((await request('/api/scan/login',{password:process.env.ADMIN_PASSWORD})).status,401);
+ assert.equal((await request('/api/scan/login',{password:process.env.SCAN_PASSWORD},false,'https://evil.example')).status,403);
+ const login=await request('/api/scan/login',{password:process.env.SCAN_PASSWORD});
+ const doorCookie=login.headers.get('set-cookie').split(';')[0];
+ const door=(path,data)=>fetch(base+path,{method:data?'POST':'GET',headers:{cookie:doorCookie,origin:'http://localhost:3000','Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});
+ assert.equal((await door('/api/admin')).status,401);
+ const db=new DatabaseSync(resolve(process.env.DATA_DIR,'rave.db'));
+ // Keep this fixture outside payment/inventory tests.
+ db.prepare('INSERT INTO orders (id,email,quantity,total,buyer_name,livemode) VALUES (?,?,?,?,?,?)').run('scanfixture','door@example.com',2,600,'Door Fixture',1);
+ const {createAdmissions}=await import('../admissions.js');
+ const tickets=createAdmissions(db).issue({id:'scanfixture',quantity:2});
+ const results=await Promise.all([door('/api/scan/check',{token:tickets[0].token}),door('/api/scan/check',{token:tickets[0].token})]);
+ const statuses=await Promise.all(results.map(async response=>(await response.json()).status));
+ assert.deepEqual(statuses.sort(),['admitted','used']);
+ assert.equal((await door('/api/scan/check')).status,404);
+ const lookup=await (await door('/api/scan/search',{query:'Door Fixture'})).json();assert.equal(lookup.tickets.length,2);assert.ok(lookup.tickets[0].checked_at);assert.equal(lookup.tickets[1].checked_at,null);
+ assert.equal((await door('/api/scan/search',{query:'%_\\'})).status,200);
+ assert.equal((await door('/api/scan/logout',{})).status,200);
+ assert.equal((await door('/api/scan/session')).status,401);
+ db.prepare('DELETE FROM admissions WHERE order_id=?').run('scanfixture');db.prepare('DELETE FROM orders WHERE id=?').run('scanfixture');db.close();
+});
 test('custom-domain login works with an old APP_URL and rejects untrusted origins',async()=>{
  for(const domain of ['https://nashvilleraves.com','https://www.nashvilleraves.com']){
   const response=await request('/api/login',{password:process.env.ADMIN_PASSWORD},false,domain);
