@@ -16,6 +16,21 @@ async function request(path,data,authorized=false,origin='http://localhost:3000'
  return fetch(base+path,{method:data===undefined?'GET':'POST',headers:{origin,'Content-Type':'application/json',...(authorized?{cookie}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});
 }
 after(()=>server.close());
+test('custom-domain login works with an old APP_URL and rejects untrusted origins',async()=>{
+ for(const domain of ['https://nashvilleraves.com','https://www.nashvilleraves.com']){
+  const response=await request('/api/login',{password:process.env.ADMIN_PASSWORD},false,domain);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('set-cookie'),/; Secure/);
+  const sessionCookie=response.headers.get('set-cookie').split(';')[0];
+  const dashboard=await fetch(base+'/api/admin',{headers:{cookie:sessionCookie}});
+  assert.equal(dashboard.status,200);
+ }
+ for(const origin of ['null','https://nashvilleraves.com.evil.example','http://nashvilleraves.com']){
+  assert.equal((await request('/api/login',{password:process.env.ADMIN_PASSWORD},false,origin)).status,403);
+ }
+ const spoofed=await fetch(base+'/api/login',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-Host':'nashvilleraves.com','X-Forwarded-Proto':'https'},body:JSON.stringify({password:process.env.ADMIN_PASSWORD})});
+ assert.equal(spoofed.status,403);
+});
 test('public page, authentication, saved pricing, payment idempotency and check-in',async()=>{
  assert.equal((await request('/')).status,200);
  assert.equal((await request('/api/admin')).status,401);

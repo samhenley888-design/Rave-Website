@@ -14,8 +14,9 @@ CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, email TEXT, quantity INT
 db.prepare('INSERT OR IGNORE INTO settings VALUES (1, ?)').run(JSON.stringify({name:'AFTERGLOW',date:'Date to be announced',venue:'Location to be announced',age:'Age policy to be announced',price:2500,sales:false}));
 const settings = () => JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value);
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
-const origin = new URL(process.env.APP_URL || 'http://localhost:3000').origin;
-const secure = origin.startsWith('https:');
+const origin = new URL(process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://nashvilleraves.com' : 'http://localhost:3000')).origin;
+// Explicit trusted domains: never trust a caller's Host or forwarded headers.
+const allowedOrigins = new Set([origin, 'https://nashvilleraves.com', 'https://www.nashvilleraves.com']);
 const password = process.env.ADMIN_PASSWORD || '';
 const hash = v => createHash('sha256').update(v).digest();
 const ready = () => Boolean(stripe && process.env.STRIPE_WEBHOOK_SECRET);
@@ -50,7 +51,7 @@ export const server=http.createServer(async(req,res)=>{
   if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type))fulfill(event.data.object);
   return send(200,{received:true});
  }
- if(req.method==='POST' && req.headers.origin!==origin)fail('Invalid request origin',403);
+ if(req.method==='POST' && !allowedOrigins.has(req.headers.origin))fail('Invalid request origin. Open the admin page on nashvilleraves.com or the configured APP_URL.',403);
  if(req.method==='GET'&&path==='/api/event')return send(200,{...settings(),ready:ready()});
  if(req.method==='POST'&&path==='/api/login'){
   limit('login',30);
@@ -58,7 +59,7 @@ export const server=http.createServer(async(req,res)=>{
   const data=JSON.parse((await body(req)).toString());
   if(typeof data.password!=='string'||!timingSafeEqual(hash(data.password),hash(password)))fail('Incorrect password',401);
   const token=randomBytes(32).toString('hex');db.prepare('INSERT INTO sessions VALUES (?,?)').run(hash(token).toString('hex'),Date.now()+28800000);
-  res.setHeader('Set-Cookie',`session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure?'; Secure':''}`);return send(200,{ok:true});
+  res.setHeader('Set-Cookie',`session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${req.headers.origin.startsWith('https:')?'; Secure':''}`);return send(200,{ok:true});
  }
  if(path.startsWith('/api/admin')){
   if(!authenticated(req))fail('Please sign in',401);
@@ -83,7 +84,8 @@ export const server=http.createServer(async(req,res)=>{
   limit('checkout',100);const event=settings();if(!ready()||!event.sales)fail('Ticket sales are not open yet.',503);
   const data=JSON.parse((await body(req)).toString());if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
   if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
-  const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',quantity:String(data.quantity)},success_url:`${origin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${origin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1800});
+  const checkoutOrigin=req.headers.origin;
+  const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',quantity:String(data.quantity)},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1800});
   return send(200,{url:session.url});
  }
  if(req.method==='GET'&&path==='/api/ticket'){

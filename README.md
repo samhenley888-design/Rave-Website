@@ -45,6 +45,9 @@ Stripe checkout documentation: https://docs.stripe.com/payments/checkout
 
 ## Ticket behavior and operating notes
 
+- The custom domains `https://nashvilleraves.com` and `https://www.nashvilleraves.com` are explicitly trusted for form requests alongside `APP_URL`. Set `APP_URL=https://nashvilleraves.com` in Railway. Checkout returns to the trusted domain the buyer used. HTTPS logins always receive Secure cookies, even if `APP_URL` still points to an old preview address.
+- The admin login includes a Show password checkbox; the password is hidden and cleared after successful sign-in.
+
 - The server controls prices. Client price changes cannot change the charged amount. If the public price changed since the page loaded, the buyer must refresh.
 - Existing Stripe checkout sessions keep their original price for up to 30 minutes. Pausing sales stops new checkouts; it does not cancel existing Stripe sessions.
 - Only verified paid Stripe sessions issue ticket codes. Webhook deliveries are idempotent; returning from checkout can also recover the ticket directly from Stripe.
