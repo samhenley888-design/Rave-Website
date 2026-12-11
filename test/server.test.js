@@ -79,6 +79,11 @@ test('only one checkout can reserve the last ticket; paid webhook marks sold out
  stock=await (await request('/api/event')).json();assert.equal(stock.sold,3);assert.equal(stock.held,0);assert.equal(stock.soldOut,true);
  assert.equal((await request('/api/checkout',{quantity:1,rules:true,price:3500})).status,409);
  const admin=await (await request('/api/admin',undefined,true)).json();assert.equal(admin.orders.length,2);assert.equal(admin.orders.find(o=>o.id===session.id).email_status,'pending');
+ t.mock.method(stripe.checkout.sessions,'retrieve',async id=>{assert.equal(id,session.id);return {...session,payment_status:'paid',status:'complete'};});
+ assert.equal((await request('/success?session_id='+session.id)).status,200);
+ const confirmation=await (await request('/api/ticket?session_id='+session.id)).json();
+ assert.equal(confirmation.code,admin.orders.find(o=>o.id===session.id).code);
+ assert.equal((await (await request('/api/admin',undefined,true)).json()).orders.length,2);
  assert.equal((await request('/api/admin/settings',{...event,capacity:4},true)).status,200);
  assert.equal((await (await request('/api/event')).json()).remaining,1);
 });

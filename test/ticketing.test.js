@@ -23,6 +23,7 @@ test('uncertain Stripe requests retain stock; only confirmed expiry releases it'
  db.close();
 });
 test('confirmation email retry is durable, stable, and not duplicated after success',async()=>{
+ process.env.APP_URL='https://nashvilleraves.com';
  process.env.RESEND_API_KEY='re_test';process.env.RESEND_FROM='Nashville Raves <tickets@nashvilleraves.com>';
  const {db,ticketing}=setup(null);
  const order={id:'cs_email',email:'buyer@example.com',code:'TESTCODE',quantity:2,total:5000};
@@ -35,6 +36,9 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
   if(calls===1){firstBody=options.body;firstKey=options.headers['Idempotency-Key'];throw Error('network timeout');}
   assert.equal(options.body,firstBody);assert.equal(options.headers['Idempotency-Key'],firstKey);
   const payload=JSON.parse(options.body);assert.match(payload.text,/TESTCODE/);assert.match(payload.text,/Clear bags only/);assert.match(payload.subject,/Test Rave/);
+  assert.match(payload.text,/https:\/\/nashvilleraves\.com\/success\?session_id=cs_email/);
+  assert.match(payload.html,/href="https:\/\/nashvilleraves\.com\/success\?session_id=cs_email"/);
+  assert.match(payload.html,/View confirmation &amp; tickets/);
   return {ok:true,status:200,json:async()=>({id:'resend-message'})};
  };
  await ticketing.sendEmails(mockSend);assert.equal(db.prepare('SELECT state FROM email_queue').get().state,'pending');
@@ -44,5 +48,12 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
  ticketing.queueEmail({...order,id:'old'},{name:'Old event'});
  db.prepare('UPDATE email_queue SET first_attempt=? WHERE order_id=?').run(Date.now()-25*3600000,'old');
  await ticketing.sendEmails(mockSend);assert.equal(calls,2);assert.equal(db.prepare("SELECT state FROM email_queue WHERE order_id='old'").get().state,'review');
- db.close();delete process.env.RESEND_API_KEY;delete process.env.RESEND_FROM;
+ db.close();delete process.env.RESEND_API_KEY;delete process.env.RESEND_FROM;delete process.env.APP_URL;
+});
+test('email HTML escapes organizer content',()=>{
+ const {db,ticketing}=setup(null);
+ ticketing.queueEmail({id:'cs_escape',email:'buyer@example.com',code:'TEST',quantity:1,total:2500},{name:'Rave <script>alert(1)</script>',date:'Friday',venue:'A & B',age:'18+'});
+ const payload=JSON.parse(db.prepare('SELECT payload FROM email_queue').get().payload);
+ assert.ok(!payload.html.includes('<script>'));assert.match(payload.html,/&lt;script&gt;/);assert.match(payload.html,/A &amp; B/);
+ db.close();
 });
