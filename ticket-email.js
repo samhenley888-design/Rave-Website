@@ -1,11 +1,11 @@
 ﻿import { renderTicketImage } from './ticket-image.js';
-import { eventText } from './public/event-date.js';
+import { eventText, moneyText } from './public/event-date.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 export function renderTicketEmail(order,event,link){
  event={...event,date:eventText(event.date),venue:eventText(event.venue),age:eventText(event.age)};
  const test=Boolean(order.test_free);
  const name=order.buyer_name||'Name missing — contact the organizer';
- const paid=test?'FREE TEST ORDER':`$${(order.total/100).toFixed(2)} USD`;
+ const paid=test?'FREE (test)':moneyText(order.total);
  const confirmed=test?'TEST ORDER — NO PAYMENT TAKEN':'PAYMENT CONFIRMED';
  const instructions='Be ready to show your ticket QR code at the door. Show one QR ticket per guest. Each code admits one person once. Guests may arrive separately. Keep codes private: only the first scan is accepted.';
  const text=["NASHVILLE RAVES / VALENTINE'S EDITION",event.name,confirmed,'',`Guest list name: ${name}`,`Email: ${order.email}`,`Admits: ${order.quantity} guest(s)`,`${test?'Total':'Paid'}: ${paid}`,`When: ${event.date}`,`Where: ${event.venue}`,`Age policy: ${event.age}`,'',instructions,'No alcohol allowed inside the building. Clear bags only.','','View confirmation & tickets:',link,'',test?'This is a TEST ticket. No payment was taken and it is not a real sale.':'Your payment is complete. No additional confirmation or payment is needed.'].join('\n');

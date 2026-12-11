@@ -1,6 +1,6 @@
 import { qrSvg } from './qr.js';
 import { Resvg } from '@resvg/resvg-js';
-import { eventText } from './public/event-date.js';
+import { eventText, moneyText } from './public/event-date.js';
 
 const escape=value=>String(value??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function lines(value,width){
@@ -22,7 +22,7 @@ export function renderTicketImage(order,event,admission){
  text('GUEST LIST NAME',17,'#7d3651',true);
  text(order.buyer_name||'Name missing — contact the organizer',38,'#341121',true,34);y+=14;
  text(`ADMIT ${admission?1:order.quantity}  /  ${test?'TEST TICKET':'PAYMENT CONFIRMED'}`,22,'#9f1949',true);y+=12;
- text(test?'TEST ORDER - FREE, NO PAYMENT TAKEN':`Paid: $${(order.total/100).toFixed(2)} USD`,24);
+ text(test?'TEST ORDER - FREE (test), NO PAYMENT TAKEN':`Paid: ${moneyText(order.total)}`,24);
  text(`Email: ${order.email}`,20,'#653247',false,55);y+=12;
  text(`When: ${event.date}`,24);text(`Where: ${event.venue}`,24);text(`Age policy: ${event.age}`,22);y+=22;
  const perforation=y;y+=45;

@@ -10,7 +10,8 @@ async function api(path,data){
 // Event details TBD: the date, time, venue and age fields are disabled (and so not required) while it is checked.
 function syncTbd(){
  const tbd=form.elements.namedItem('detailsTbd').checked;
- for(const key of ['eventDate','eventTime','venue','age'])form.elements.namedItem(key).disabled=tbd;
+ for(const key of ['eventDate','eventTime','venue','age','price'])form.elements.namedItem(key).disabled=tbd;
+ document.querySelector('#price-tbd-note').hidden=!tbd;
 }
 function showEvent(data){
  for(const key of ['name','venue','age','price','capacity','sales']){
@@ -54,10 +55,10 @@ handle('#login',async()=>{await api('/api/login',{password:passwordInput.value})
 handle('#settings',async()=>{
  const data=Object.fromEntries(new FormData(form));data.detailsTbd=form.elements.namedItem('detailsTbd').checked;data.testMode=form.elements.namedItem('testMode').checked;
  if(data.detailsTbd){for(const key of ['eventDate','eventTime','venue','age','date'])delete data[key];}else data.date=formatEventDate(data.eventDate,data.eventTime);
- data.price=Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
+ data.price=data.detailsTbd?undefined:Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
  await api('/api/admin/settings',data);
  const published=await api('/api/event');
- const unchecked=data.detailsTbd?['date','venue','age','eventDate','eventTime']:[];
+ const unchecked=data.detailsTbd?['date','venue','age','eventDate','eventTime','price']:[];
  if(Object.keys(data).filter(key=>!unchecked.includes(key)).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
  const view=availability(published);(saveStatus||status).textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
  try{localStorage.setItem('event-updated',String(Date.now()));}catch{}

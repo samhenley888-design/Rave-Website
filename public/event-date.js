@@ -1,3 +1,5 @@
+// Money text that never shows $NaN: missing or invalid amounts read as TBD.
+export const moneyText=cents=>Number.isFinite(cents)?`$${(cents/100).toFixed(2)} USD`:'TBD';
 export const eventText=value=>typeof value==='string'&&value.trim()?value.trim():'TBD';
 export function formatEventDate(day,time){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!/^\d{2}:\d{2}$/.test(time))throw Error('Choose an event date and start time.');

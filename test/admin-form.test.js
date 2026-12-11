@@ -85,3 +85,25 @@ test('admin can mark event details TBD and enable free test mode without filling
  const restored=await (await realFetch(base+'/api/event')).json();
  assert.equal(restored.detailsTbd,false);assert.equal(restored.testMode,false);assert.equal(restored.venue,'Nashville venue');assert.equal(restored.date,'Sunday, February 14, 2027 at 8:00 PM Central Time');
 });
+
+test('admin greys out the price while Event details TBD is on and saves with the price ignored',async()=>{
+ const document=dom.window.document,form=document.querySelector('#settings');
+ await until(()=>!form.querySelector('button').disabled);
+ const tbd=form.elements.namedItem('detailsTbd'),price=form.elements.namedItem('price');
+ const savedPrice=price.value;
+ tbd.checked=true;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ assert.equal(price.disabled,true);assert.equal(document.querySelector('#price-tbd-note').hidden,false);assert.equal(price.value,savedPrice);
+ price.value='';
+ const before=saves;form.requestSubmit();
+ await until(()=>saves===before+1&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ await until(()=>!form.querySelector('button').disabled);
+ const published=await (await realFetch(base+'/api/event')).json();
+ assert.equal(published.price,null);assert.equal(published.priceTbd,true);
+ assert.equal(form.elements.namedItem('price').value,savedPrice);
+ tbd.checked=false;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ assert.equal(price.disabled,false);assert.equal(document.querySelector('#price-tbd-note').hidden,true);
+ form.requestSubmit();
+ await until(()=>saves===before+2&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ const restored=await (await realFetch(base+'/api/event')).json();
+ assert.equal((restored.price/100).toFixed(2),savedPrice);assert.equal(restored.priceTbd,false);
+});

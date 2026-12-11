@@ -101,7 +101,7 @@ export const server=http.createServer(async(req,res)=>{
   return send(200,{received:true});
  }
  if(req.method==='POST' && !allowedOrigins.has(req.headers.origin))fail('Invalid request origin. Open the admin page on nashvilleraves.com or the configured APP_URL.',403);
- if(req.method==='GET'&&path==='/api/event')return send(200,{...settings(),...ticketing.inventory(),ready:ready()});
+ if(req.method==='GET'&&path==='/api/event'){const event=settings();return send(200,{...event,...(event.detailsTbd?{price:null}:{}),priceTbd:event.detailsTbd,...ticketing.inventory(),ready:ready()});}
  if(path.startsWith('/api/scan')){
   const secret=process.env.SCAN_PASSWORD||'';
   const token=(req.headers.cookie||'').match(/(?:^|; )door=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -171,6 +171,8 @@ export const server=http.createServer(async(req,res)=>{
    if(tbd){
     // Details TBD: date, time, venue and age are not required. Keep what was saved so unchecking TBD restores it.
     data.date=prev.date;data.venue=prev.venue;data.age=prev.age;
+    // Price is TBD too: keep the saved price (an empty or invalid price field is ignored) so unchecking TBD restores it.
+    data.price=prev.price;
    }else if(data.eventDate!==undefined||data.eventTime!==undefined){try{data.date=formatEventDate(data.eventDate,data.eventTime);}catch(error){fail(error.message);}}
    for(const key of tbd?['name']:['name','date','venue','age'])if(typeof data[key]!=='string'||!data[key].trim()||data[key].length>180)fail(`Please enter a valid ${key}.`);
    if(!Number.isInteger(data.price)||data.price<100||data.price>100000)fail('Price must be $1–$1,000.');
@@ -196,10 +198,11 @@ export const server=http.createServer(async(req,res)=>{
   limit('checkout',100);
   const data=JSON.parse((await body(req)).toString());
   const event=settings();if(!event.sales||(!ready()&&!event.testMode))fail('Ticket sales are not open yet.',503);
+  if(event.detailsTbd&&!event.testMode)fail('The ticket price is TBD. Tickets are not on sale yet.',409);
   if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
   if(typeof data.name!=='string'||data.name.trim().length<2||data.name.trim().length>100||/[\x00-\x1f\x7f]/.test(data.name))fail('Enter your full name (2?100 characters).');
   if(typeof data.email!=='string'||data.email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email))fail('Enter a valid email address for your confirmation.');
-  if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
+  if(!event.testMode&&data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
   if(event.inventoryStartsAt>Date.now())fail('Sales are briefly paused while existing checkouts expire. Please try again shortly.',503);
   const checkoutOrigin=req.headers.origin;
   if(event.testMode){

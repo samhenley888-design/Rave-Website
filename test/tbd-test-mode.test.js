@@ -44,12 +44,12 @@ test('event details TBD: settings, prices, limits and sales save without date, t
  assert.equal(response.status,200);
  let event=await (await get('/api/event')).json();
  assert.equal(event.detailsTbd,true);assert.equal(event.date,'TBD');assert.equal(event.venue,'TBD');assert.equal(event.age,'TBD');
- assert.equal(event.price,4000);assert.equal(event.capacity,25);assert.equal(event.sales,true);
- // Price / limit updates and closing sales also work while TBD.
+ assert.equal(event.price,null);assert.equal(event.priceTbd,true);assert.equal(event.capacity,25);assert.equal(event.sales,true);
+ // The price is TBD while details are TBD: a submitted price is ignored and the saved one is kept. Limit updates and closing sales still work.
  response=await save({detailsTbd:true,price:3500,capacity:30,sales:false});
  assert.equal(response.status,200);
  event=await (await get('/api/event')).json();
- assert.equal(event.price,3500);assert.equal(event.capacity,30);assert.equal(event.sales,false);
+ assert.equal(event.price,null);assert.equal((await (await get('/api/admin',true)).json()).event.price,3000);assert.equal(event.capacity,30);assert.equal(event.sales,false);
  assert.equal((await post('/api/admin/settings',{name:'x',price:2500,capacity:1,sales:false,detailsTbd:'yes'},true)).status,400);
  // Placeholder text can no longer open sales unless TBD is on.
  db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify({name:'AFTERGLOW',date:'Date to be announced',venue:'Location to be announced',age:'Age policy to be announced',price:2500,sales:false,capacity:5}));
@@ -88,7 +88,8 @@ test('free test mode is off by default and the public cannot get free tickets wh
  assert.notEqual(response.status,200);
  assert.equal(stripeCalls,0,'price mismatch must be rejected before Stripe');
  const response2=await post('/api/checkout',buyer());
- assert.notEqual(response2.status,200);assert.equal(stripeCalls,1,'normal purchases still go to Stripe');
+ assert.equal(response2.status,409);assert.match((await response2.json()).error,/price is TBD/);
+ assert.equal(stripeCalls,0,'paid checkout is blocked while the price is TBD');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM orders').get().n,0);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM orders WHERE test_free=1").get().n,0);
  db.exec('DELETE FROM reservations'); // holds from the stubbed Stripe failures
@@ -136,10 +137,65 @@ test('turning test mode off stops free tickets and releases test orders from the
  stripeCalls=0;
  const before=db.prepare('SELECT COUNT(*) n FROM orders').get().n;
  const response=await post('/api/checkout',buyer());
- assert.notEqual(response.status,200);assert.equal(stripeCalls,1);
+ assert.equal(response.status,409);assert.equal(stripeCalls,0);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM orders').get().n,before);
+ // With TBD off, checkout reaches Stripe again.
+ await save({detailsTbd:false,eventDate:'2027-02-14',eventTime:'20:00',date:'Sunday, February 14, 2027 at 8:00 PM Central Time',venue:'The Venue',age:'18+',sales:true,capacity:3});
+ assert.notEqual((await post('/api/checkout',buyer())).status,200);assert.equal(stripeCalls,1);
  db.exec('DELETE FROM reservations');
  // Existing test confirmation links keep working.
  const id=db.prepare('SELECT id FROM orders WHERE test_free=1').get().id;
  assert.equal((await get('/api/ticket?session_id='+id)).status,200);
+});
+
+test('price is TBD publicly while details are TBD, saved price is restored, and empty prices are accepted',async()=>{
+ const saved=(await (await get('/api/admin',true)).json()).event.price;
+ await save({detailsTbd:false,eventDate:'2027-02-14',eventTime:'20:00',date:'x',venue:'The Venue',age:'18+',price:3000});
+ await save({detailsTbd:true,price:9999});
+ let event=await (await get('/api/event')).json();
+ assert.equal(event.price,null);assert.equal(event.priceTbd,true);
+ assert.equal((await (await get('/api/admin',true)).json()).event.price,3000);
+ // Empty / invalid price while TBD still saves and keeps the stored price.
+ for(const price of [undefined,null,'',0,-5,'abc'])assert.equal((await post('/api/admin/settings',{name:'Test Rave',price,capacity:3,sales:false,detailsTbd:true},true)).status,200);
+ assert.equal((await (await get('/api/admin',true)).json()).event.price,3000);
+ // Empty price is still rejected when TBD is off.
+ assert.equal((await save({detailsTbd:false,eventDate:'2027-02-14',eventTime:'20:00',venue:'The Venue',age:'18+',price:null})).status,400);
+ await save({detailsTbd:false,eventDate:'2027-02-14',eventTime:'20:00',venue:'The Venue',age:'18+',price:3000});
+ event=await (await get('/api/event')).json();
+ assert.equal(event.price,3000);assert.equal(event.priceTbd,false);
+ void saved;
+});
+
+test('paid checkout is blocked while price is TBD, but free test purchases still work with TBD + test mode',async()=>{
+ const {availability}=await import('../public/availability.js');
+ await save({detailsTbd:true,sales:true,capacity:20,testMode:false});
+ let view=availability({...(await (await get('/api/event')).json())});
+ assert.equal(view.canBuy,false);assert.equal(view.label,'Price TBD');
+ stripeCalls=0;
+ for(const price of [2500,null,0,undefined]){const r=await post('/api/checkout',buyer({price}));assert.equal(r.status,409);}
+ assert.equal(stripeCalls,0);
+ await save({detailsTbd:true,sales:true,capacity:20,testMode:true});
+ view=availability({...(await (await get('/api/event')).json())});
+ assert.equal(view.canBuy,true);
+ const before=db.prepare('SELECT COUNT(*) n FROM orders WHERE test_free=1').get().n;
+ const response=await post('/api/checkout',buyer({price:null}));
+ assert.equal(response.status,200);assert.equal(stripeCalls,0);
+ const id=new URL((await response.json()).url).searchParams.get('session_id');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM orders WHERE test_free=1').get().n,before+1);
+ const queued=JSON.parse(db.prepare('SELECT payload FROM email_queue WHERE order_id=?').get(id).payload);
+ assert.match(queued.text,/Total: FREE \(test\)/);assert.doesNotMatch(queued.text+queued.html,/NaN|undefined/);
+ const ticket=await (await get('/api/ticket?session_id='+id)).json();
+ assert.equal(ticket.test_free,1);assert.equal(ticket.event.date,'TBD');
+});
+
+test('missing order totals render as TBD rather than $NaN in emails and ticket images',async()=>{
+ const {moneyText}=await import('../public/event-date.js');
+ assert.equal(moneyText(undefined),'TBD');assert.equal(moneyText(null),'TBD');assert.equal(moneyText(2500),'$25.00 USD');
+ const event={name:'E',date:'TBD',venue:'TBD',age:'TBD'};
+ for(const total of [undefined,null,NaN]){
+  const order={id:'o2',buyer_name:'Alex',email:'a@example.com',quantity:1,total,tickets:[{ordinal:1,token:'b'.repeat(48)}]};
+  const mail=renderTicketEmail(order,event,'https://nashvilleraves.com/');
+  assert.match(mail.text,/Paid: TBD/);assert.doesNotMatch(mail.html+mail.text,/NaN|undefined/);
+  assert.ok(renderTicketImage(order,event).length>1000);
+ }
 });
