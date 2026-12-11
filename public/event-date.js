@@ -1,3 +1,4 @@
+export const eventText=value=>typeof value==='string'&&value.trim()?value.trim():'TBD';
 export function formatEventDate(day,time){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!/^\d{2}:\d{2}$/.test(time))throw Error('Choose an event date and start time.');
  const [year,month,date]=day.split('-').map(Number),[hour,minute]=time.split(':').map(Number);

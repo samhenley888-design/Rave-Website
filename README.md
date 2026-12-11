@@ -15,6 +15,13 @@ npm.cmd start
 
 Open http://localhost:3000 and http://localhost:3000/admin. On macOS/Linux use `npm` instead of `npm.cmd`. Without Stripe credentials you can preview the site and edit settings, but cannot sell tickets.
 
+## Event details TBD and free test mode
+
+Both are checkboxes under **Event settings** in `/admin`; save changes to apply them. Both default to off, and older saved settings keep working.
+
+- **Event details TBD**: date, time, venue and age become optional and show as "TBD" on the site, checkout, emails, ticket images, confirmation page and guest list. Prices, the ticket limit and opening or closing sales all save without them. Your previously saved details are kept, so unchecking TBD restores them.
+- **Test mode (free tickets)**: ticket price is $0 and Stripe is skipped (no Stripe keys needed). Buyers still enter a name and email, the ticket limit is enforced, QR tickets are issued, and the confirmation email is queued (sent once Resend is configured), with a `[TEST]` subject. Orders are marked TEST in the admin order list and sandbox guest list (`/guest-list?mode=test`), and can only be scanned in the scanner's sandbox mode. Admin shows a yellow banner and the public site shows a yellow TEST MODE banner while it is on. Test orders count against the ticket limit only while test mode is on. Free tickets are impossible when test mode is off (checked on the server). Turn it off before real sales.
+
 ## GitHub
 
 This folder is the repository root. No remote is configured yet. After creating an empty GitHub repository, run:

@@ -1,5 +1,6 @@
 import { qrSvg } from './qr.js';
 import { Resvg } from '@resvg/resvg-js';
+import { eventText } from './public/event-date.js';
 
 const escape=value=>String(value??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function lines(value,width){
@@ -10,6 +11,8 @@ function lines(value,width){
  if(line)result.push(line);return result;
 }
 export function renderTicketImage(order,event,admission){
+ event={...event,date:eventText(event.date),venue:eventText(event.venue),age:eventText(event.age)};
+ const test=Boolean(order.test_free);
  let y=130;
  const blocks=[];
  function text(value,size=28,color='#341121',bold=false,width=48){
@@ -18,8 +21,8 @@ export function renderTicketImage(order,event,admission){
  text(event.name,44,'#341121',true,30);y+=20;
  text('GUEST LIST NAME',17,'#7d3651',true);
  text(order.buyer_name||'Name missing — contact the organizer',38,'#341121',true,34);y+=14;
- text(`ADMIT ${admission?1:order.quantity}  /  PAYMENT CONFIRMED`,22,'#9f1949',true);y+=12;
- text(`Paid: $${(order.total/100).toFixed(2)} USD`,24);
+ text(`ADMIT ${admission?1:order.quantity}  /  ${test?'TEST TICKET':'PAYMENT CONFIRMED'}`,22,'#9f1949',true);y+=12;
+ text(test?'TEST ORDER - FREE, NO PAYMENT TAKEN':`Paid: $${(order.total/100).toFixed(2)} USD`,24);
  text(`Email: ${order.email}`,20,'#653247',false,55);y+=12;
  text(`When: ${event.date}`,24);text(`Where: ${event.venue}`,24);text(`Age policy: ${event.age}`,22);y+=22;
  const perforation=y;y+=45;

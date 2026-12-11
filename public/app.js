@@ -1,8 +1,9 @@
 import { availability } from './availability.js';
+import { eventText } from './event-date.js';
 const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
 let event,busy=false;
 const message=document.querySelector('#checkout-message'),button=document.querySelector('#buy'),quantity=document.querySelector('#quantity'),note=document.querySelector('#sales-note');
-function updateTotal(){document.querySelector('#total').textContent=money(event.price*Number(quantity.value));}
+function updateTotal(){document.querySelector('#total').textContent=event.testMode?'$0.00 (TEST)':money(event.price*Number(quantity.value));}
 function renderAvailability(){
  const view=availability(event);
  button.disabled=busy||!view.canBuy;button.textContent=view.label;note.textContent=view.message;
@@ -14,12 +15,12 @@ let loadVersion=0;
 async function load(){const version=++loadVersion;try{
  const response=await fetch('/api/event',{cache:'no-store'});if(!response.ok)throw Error('Could not load event details. Please refresh.');const updated=await response.json();if(version!==loadVersion)return;event=updated;
  document.querySelectorAll('[data-name]').forEach(el=>el.textContent=event.name);document.title=`${event.name} — Valentine?s edition`;
- for(const key of ['date','venue','age'])document.querySelector(`#event-${key}`).textContent=event[key];
- document.querySelector('#price').textContent=money(event.price);renderAvailability();
+ for(const key of ['date','venue','age'])document.querySelector(`#event-${key}`).textContent=eventText(event[key]);
+ document.querySelector('#price').textContent=event.testMode?'$0.00 (TEST)':money(event.price);document.querySelector('#test-banner').hidden=!event.testMode;renderAvailability();
 }catch(error){message.textContent=error.message;button.disabled=true;}}
 quantity.addEventListener('change',()=>{if(event)updateTotal();});
 document.querySelector('#checkout').addEventListener('submit',async e=>{
- e.preventDefault();if(busy)return;busy=true;button.disabled=true;message.textContent='Opening secure checkout…';
+ e.preventDefault();if(busy)return;busy=true;button.disabled=true;message.textContent=event.testMode?'Creating your free test ticket…':'Opening secure checkout…';
  try{
   const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({quantity:Number(quantity.value),name:document.querySelector('#buyer-name').value.trim(),email:document.querySelector('#buyer-email').value.trim(),rules:document.querySelector('#rules-agree').checked,price:event.price})});
   const data=await response.json();if(!response.ok)throw Error(data.error);location.assign(data.url);

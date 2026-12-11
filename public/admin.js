@@ -7,14 +7,23 @@ async function api(path,data){
  const response=await fetch(path,{cache:'no-store',...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})});
  const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status});return result;
 }
+// Event details TBD: the date, time, venue and age fields are disabled (and so not required) while it is checked.
+function syncTbd(){
+ const tbd=form.elements.namedItem('detailsTbd').checked;
+ for(const key of ['eventDate','eventTime','venue','age'])form.elements.namedItem(key).disabled=tbd;
+}
 function showEvent(data){
  for(const key of ['name','venue','age','price','capacity','sales']){
   const input=form.elements.namedItem(key);const value=data.event[key];
   if(key==='sales')input.checked=value;else input.value=key==='price'?(value/100).toFixed(2):value;
  }
+ form.elements.namedItem('detailsTbd').checked=data.event.detailsTbd===true;
+ form.elements.namedItem('testMode').checked=data.event.testMode===true;
+ syncTbd();
+ document.querySelector('#test-mode-banner').hidden=data.event.testMode!==true;
  form.elements.namedItem('eventDate').value=data.event.eventDate||'';
  form.elements.namedItem('eventTime').value=data.event.eventTime||'';
- document.querySelector('#date-preview').textContent='Currently saved: '+data.event.date;
+ document.querySelector('#date-preview').textContent=data.event.detailsTbd?'Currently saved: event details are TBD (the site shows “TBD”).':'Currently saved: '+data.event.date;
  const stock=data.inventory,view=availability({...data.event,...stock,ready:data.ready});
  document.querySelector('#public-status').textContent=`Public ticket section: ${view.label}. ${!data.event.sales?'Select “Tickets available for purchase” and save to open sales.':view.message}`;
  document.querySelector('#payment-status').textContent=data.ready?'Stripe variables are present. Use Check Stripe connection to verify authentication.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
@@ -29,7 +38,7 @@ async function load(){
   const data=await api('/api/admin');document.querySelector('#login').hidden=true;document.querySelector('#dashboard').hidden=false;showEvent(data);
   const tbody=document.querySelector('#orders');tbody.replaceChildren();
   document.querySelector('#order-summary').textContent=data.orders.length?`Showing ${data.orders.length} most recent orders. Check refunds in Stripe before admission.`:'No paid orders yet.';
-  for(const order of data.orders){const row=document.createElement('tr');for(const value of [order.buyer_name||'Name missing — match email',order.email,order.quantity,`$${(order.total/100).toFixed(2)}`,order.livemode===1?'Live':order.livemode===0?'Sandbox':'Legacy — verify',`${order.email_status}${order.email_error?' — '+order.email_error:''}`]){const cell=document.createElement('td');cell.textContent=value;row.append(cell);}tbody.append(row);}
+  for(const order of data.orders){const row=document.createElement('tr');for(const value of [order.buyer_name||'Name missing — match email',order.email,order.quantity,`$${(order.total/100).toFixed(2)}`,order.test_free?'TEST (free)':order.livemode===1?'Live':order.livemode===0?'Sandbox':'Legacy — verify',`${order.email_status}${order.email_error?' — '+order.email_error:''}`]){const cell=document.createElement('td');cell.textContent=value;row.append(cell);}tbody.append(row);}
  }catch(error){
   if(error.status===401){document.querySelector('#login').hidden=false;document.querySelector('#dashboard').hidden=true;}else status.textContent=error.message;
  }
@@ -43,15 +52,19 @@ function handle(selector,action){
 }
 handle('#login',async()=>{await api('/api/login',{password:passwordInput.value});passwordInput.value='';passwordInput.type='password';showPassword.checked=false;status.textContent='Signed in.';await load();});
 handle('#settings',async()=>{
- const data=Object.fromEntries(new FormData(form));data.date=formatEventDate(data.eventDate,data.eventTime);data.price=Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
+ const data=Object.fromEntries(new FormData(form));data.detailsTbd=form.elements.namedItem('detailsTbd').checked;data.testMode=form.elements.namedItem('testMode').checked;
+ if(data.detailsTbd){for(const key of ['eventDate','eventTime','venue','age','date'])delete data[key];}else data.date=formatEventDate(data.eventDate,data.eventTime);
+ data.price=Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
  await api('/api/admin/settings',data);
  const published=await api('/api/event');
- if(Object.keys(data).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
+ const unchecked=data.detailsTbd?['date','venue','age','eventDate','eventTime']:[];
+ if(Object.keys(data).filter(key=>!unchecked.includes(key)).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
  const view=availability(published);(saveStatus||status).textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
  try{localStorage.setItem('event-updated',String(Date.now()));}catch{}
  if(typeof BroadcastChannel!=='undefined'){const channel=new BroadcastChannel('event-updates');channel.postMessage('saved');channel.close();}
  await load();
 });
+form.addEventListener('change',syncTbd);
 form.addEventListener('input',()=>{(saveStatus||status).textContent='You have unsaved changes.';});
 document.querySelector('#logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{});status.textContent='Signed out.';await load();}catch(error){status.textContent=error.message;}});
 load();

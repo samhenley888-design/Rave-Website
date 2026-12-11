@@ -7,9 +7,13 @@ export function createTicketing(db, settings, stripe) {
  const admissions=createAdmissions(db);
  db.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, quantity INTEGER NOT NULL, payload TEXT NOT NULL, session_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'held', created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS email_queue (order_id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', first_attempt INTEGER, next_attempt INTEGER DEFAULT 0, provider_id TEXT, error TEXT);`);
+ // Migration-safe: older databases have no test_free column (free test orders).
+ const orderColumns=db.prepare('PRAGMA table_info(orders)').all();
+ if(orderColumns.length&&!orderColumns.some(column=>column.name==='test_free'))db.exec('ALTER TABLE orders ADD COLUMN test_free INTEGER NOT NULL DEFAULT 0');
  const emailReady=()=>Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM);
- function inventory(){
-  const sold=db.prepare('SELECT COALESCE(SUM(quantity),0) AS n FROM orders').get().n;
+ function inventory(countTests=settings().testMode===true){
+  // Free test orders use up the limit only while test mode is on, so testing never shrinks real inventory.
+  const sold=db.prepare(`SELECT COALESCE(SUM(quantity),0) AS n FROM orders${countTests?'':' WHERE test_free=0'}`).get().n;
   const held=db.prepare("SELECT COALESCE(SUM(quantity),0) AS n FROM reservations WHERE state='held'").get().n;
   const capacity=settings().capacity||0;
   return {sold,held,capacity,remaining:Math.max(0,capacity-sold-held),soldOut:capacity>0&&sold>=capacity};
@@ -53,10 +57,21 @@ export function createTicketing(db, settings, stripe) {
    }catch{ /* Keep inventory reserved until Stripe confirms its state. */ }}
   }finally{reconciling=false;}
  }
+ // Free test purchase: no Stripe. Respects the ticket limit, issues QR tickets and queues the confirmation email.
+ function createTestOrder(order,event){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const stock=inventory(true);
+   if(order.quantity>stock.remaining)throw Object.assign(Error(stock.soldOut?'Sold out. No more tickets are available.':`Only ${stock.remaining} ticket(s) available right now. Others may be held in checkout.`),{status:409});
+   db.prepare('INSERT INTO orders (id,email,quantity,total,buyer_name,livemode,test_free) VALUES (?,?,?,?,?,0,1)').run(order.id,order.email,order.quantity,0,order.buyer_name);
+   queueEmail(db.prepare('SELECT * FROM orders WHERE id=?').get(order.id),event);
+   db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+ }
  function queueEmail(order,event){
   const {text,html,attachments}=renderTicketEmail({...order,tickets:admissions.issue(order)},event,confirmationLink(order.id));
   // Freeze recipient and content so retries always use the same payload.
-  db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html,attachments}));
+  db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`${order.test_free?'[TEST] ':''}Your tickets for ${event.name}`,text,html,attachments}));
  }
  let sending=false;
  async function sendEmails(fetchEmail=fetch){
@@ -78,5 +93,5 @@ export function createTicketing(db, settings, stripe) {
    }
   }finally{sending=false;}
  }
- return {inventory,reserve,createSession,settle,reconcile,queueEmail,sendEmails,emailReady};
+ return {inventory,reserve,createSession,settle,reconcile,queueEmail,createTestOrder,sendEmails,emailReady};
 }

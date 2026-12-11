@@ -58,3 +58,30 @@ test('actual admin form saves settings to server and displays validation failure
  assert.equal(saves,2);
  assert.equal((await (await realFetch(base+'/api/event')).json()).capacity,150);
 });
+
+test('admin can mark event details TBD and enable free test mode without filling date, time, venue or age',async()=>{
+ const document=dom.window.document,form=document.querySelector('#settings');
+ const tbd=form.elements.namedItem('detailsTbd'),testMode=form.elements.namedItem('testMode');
+ assert.equal(tbd.checked,false);assert.equal(testMode.checked,false);assert.equal(document.querySelector('#test-mode-banner').hidden,true);
+ tbd.checked=true;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ for(const key of ['eventDate','eventTime','venue','age'])assert.equal(form.elements.namedItem(key).disabled,true,key+' is optional while TBD');
+ form.elements.namedItem('capacity').value='150';
+ testMode.checked=true;
+ const before=saves;
+ form.requestSubmit();
+ await until(()=>saves===before+1&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ const published=await (await realFetch(base+'/api/event')).json();
+ assert.equal(published.detailsTbd,true);assert.equal(published.date,'TBD');assert.equal(published.venue,'TBD');assert.equal(published.age,'TBD');assert.equal(published.testMode,true);
+ assert.equal(published.capacity,150);
+ await until(()=>!form.querySelector('button').disabled);
+ assert.equal(document.querySelector('#test-mode-banner').hidden,false);
+ // Turning TBD off restores the previously saved details.
+ tbd.checked=false;tbd.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ testMode.checked=false;
+ assert.equal(form.elements.namedItem('venue').disabled,false);
+ assert.equal(form.elements.namedItem('eventDate').value,'2027-02-14');
+ form.requestSubmit();
+ await until(()=>saves===before+2&&document.querySelector('#save-status').textContent.includes('Saved and verified'));
+ const restored=await (await realFetch(base+'/api/event')).json();
+ assert.equal(restored.detailsTbd,false);assert.equal(restored.testMode,false);assert.equal(restored.venue,'Nashville venue');assert.equal(restored.date,'Sunday, February 14, 2027 at 8:00 PM Central Time');
+});
