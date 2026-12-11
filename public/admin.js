@@ -1,9 +1,51 @@
+import { availability } from './availability.js';
 const passwordInput=document.querySelector('#password'),showPassword=document.querySelector('#show-password');
+const status=document.querySelector('#status'),form=document.querySelector('#settings'),saveStatus=document.querySelector('#save-status');
 showPassword.addEventListener('change',()=>{passwordInput.type=showPassword.checked?'text':'password';});
-const status=document.querySelector('#status'),form=document.querySelector('#settings');
-async function api(path,data){const response=await fetch(path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status});return result;}
-async function load(){try{const data=await api('/api/admin');document.querySelector('#login').hidden=true;document.querySelector('#dashboard').hidden=false;for(const [key,value]of Object.entries(data.event)){const input=form.elements.namedItem(key);if(input)if(key==='sales')input.checked=value;else input.value=key==='price'?(value/100).toFixed(2):value;}document.querySelector('#payment-status').textContent=data.ready?'Stripe keys configured. Complete a test purchase before launch.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';const stock=data.inventory;document.querySelector('#inventory-status').textContent=`${stock.sold} sold / ${stock.capacity} limit ? ${stock.held} held in checkout ? ${stock.remaining} available${stock.soldOut?' ? SOLD OUT':''}${data.event.inventoryStartsAt>Date.now()?' ? Upgrade pause: existing checkouts must expire before new sales resume.':''}`;document.querySelector('#email-status').textContent=data.emailReady?'Resend configured. Accepted emails are marked Sent; check delivery in Resend.':'Confirmation emails are queued until RESEND_API_KEY and RESEND_FROM are configured in Railway.';const tbody=document.querySelector('#orders');tbody.replaceChildren();document.querySelector('#order-summary').textContent=data.orders.length?`Showing ${data.orders.length} most recent orders. Payment refunds are managed in Stripe; confirm refund status there before admission.`:'No paid orders yet.';for(const order of data.orders){const row=document.createElement('tr');for(const value of [order.buyer_name||'Name missing ? match email',order.email,order.quantity,`$${(order.total/100).toFixed(2)}`,order.livemode===1?'Live':order.livemode===0?'Sandbox':'Legacy ? verify',`${order.email_status}${order.email_error?' ? '+order.email_error:''}`]){const cell=document.createElement('td');cell.textContent=value;row.append(cell);}tbody.append(row);}}catch(error){if(error.status!==401)status.textContent=error.message;document.querySelector('#login').hidden=false;document.querySelector('#dashboard').hidden=true;}}
-function handle(selector,action){document.querySelector(selector).addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;try{await action();}catch(error){status.textContent=error.message;}finally{button.disabled=false;status.scrollIntoView({block:'nearest'});}});}
-handle('#login',async()=>{await api('/api/login',{password:document.querySelector('#password').value});passwordInput.value='';passwordInput.type='password';showPassword.checked=false;status.textContent='Signed in.';await load();});
-handle('#settings',async()=>{const data=Object.fromEntries(new FormData(form));data.price=Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.sales.checked;await api('/api/admin/settings',data);status.textContent='Saved. Your event page is up to date.';await load();});
-document.querySelector('#logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{});status.textContent='Signed out.';await load();}catch(error){status.textContent=error.message;}});load();
+async function api(path,data){
+ const response=await fetch(path,{cache:'no-store',...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})});
+ const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status});return result;
+}
+function showEvent(data){
+ for(const key of ['name','date','venue','age','price','capacity','sales']){
+  const input=form.elements.namedItem(key);const value=data.event[key];
+  if(key==='sales')input.checked=value;else input.value=key==='price'?(value/100).toFixed(2):value;
+ }
+ const stock=data.inventory,view=availability({...data.event,...stock,ready:data.ready});
+ document.querySelector('#public-status').textContent=`Public ticket section: ${view.label}. ${!data.event.sales?'Select “Tickets available for purchase” and save to open sales.':view.message}`;
+ document.querySelector('#payment-status').textContent=data.ready?'Stripe keys configured.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
+ document.querySelector('#inventory-status').textContent=`${stock.sold} sold / ${stock.capacity} limit · ${stock.held} held in checkout · ${stock.remaining} available`;
+ document.querySelector('#storage-status').textContent=data.storage?.railway&&!data.storage.persistent?'Deployment storage needs setup: attach a Railway volume at /data and set DATA_DIR=/data. Without persistent storage, saved settings and orders can be lost on redeploy.':'';
+ document.querySelector('#email-status').textContent=data.emailReady?'Resend configured. Check delivery in Resend.':'Emails are queued until RESEND_API_KEY and RESEND_FROM are configured.';
+}
+async function load(){
+ try{
+  const data=await api('/api/admin');document.querySelector('#login').hidden=true;document.querySelector('#dashboard').hidden=false;showEvent(data);
+  const tbody=document.querySelector('#orders');tbody.replaceChildren();
+  document.querySelector('#order-summary').textContent=data.orders.length?`Showing ${data.orders.length} most recent orders. Check refunds in Stripe before admission.`:'No paid orders yet.';
+  for(const order of data.orders){const row=document.createElement('tr');for(const value of [order.buyer_name||'Name missing — match email',order.email,order.quantity,`$${(order.total/100).toFixed(2)}`,order.livemode===1?'Live':order.livemode===0?'Sandbox':'Legacy — verify',`${order.email_status}${order.email_error?' — '+order.email_error:''}`]){const cell=document.createElement('td');cell.textContent=value;row.append(cell);}tbody.append(row);}
+ }catch(error){
+  if(error.status===401){document.querySelector('#login').hidden=false;document.querySelector('#dashboard').hidden=true;}else status.textContent=error.message;
+ }
+}
+function handle(selector,action){
+ document.querySelector(selector).addEventListener('submit',async e=>{
+  e.preventDefault();const button=e.target.querySelector('button[type="submit"],button');button.disabled=true;
+  const feedback=selector==='#settings'?saveStatus:status;feedback.textContent=selector==='#settings'?'Saving changes…':'Signing in…';
+  try{await action();}catch(error){feedback.textContent=error.message;}finally{button.disabled=false;feedback.scrollIntoView({block:'nearest'});}
+ });
+}
+handle('#login',async()=>{await api('/api/login',{password:passwordInput.value});passwordInput.value='';passwordInput.type='password';showPassword.checked=false;status.textContent='Signed in.';await load();});
+handle('#settings',async()=>{
+ const data=Object.fromEntries(new FormData(form));data.price=Math.round(Number(data.price)*100);data.capacity=Number(data.capacity);data.sales=form.elements.namedItem('sales').checked;
+ await api('/api/admin/settings',data);
+ const published=await api('/api/event');
+ if(Object.keys(data).some(key=>published[key]!==(typeof data[key]==='string'?data[key].trim():data[key])))throw Error('The public settings did not match your save. Refresh and try again; check that Railway is running one service replica with persistent storage.');
+ const view=availability(published);saveStatus.textContent=`Saved and verified on the website. ${view.canBuy?'Tickets are available to buy.':`Ticket status: ${view.label}.`}`;
+ try{localStorage.setItem('event-updated',String(Date.now()));}catch{}
+ if(typeof BroadcastChannel!=='undefined'){const channel=new BroadcastChannel('event-updates');channel.postMessage('saved');channel.close();}
+ await load();
+});
+form.addEventListener('input',()=>{saveStatus.textContent='You have unsaved changes.';});
+document.querySelector('#logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{});status.textContent='Signed out.';await load();}catch(error){status.textContent=error.message;}});
+load();

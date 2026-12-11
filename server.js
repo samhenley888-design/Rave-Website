@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, relative, isAbsolute } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import Stripe from 'stripe';
@@ -16,6 +16,9 @@ const orderColumns=new Set(db.prepare('PRAGMA table_info(orders)').all().map(col
 if(!orderColumns.has('buyer_name'))db.exec("ALTER TABLE orders ADD COLUMN buyer_name TEXT NOT NULL DEFAULT ''");
 if(!orderColumns.has('livemode'))db.exec('ALTER TABLE orders ADD COLUMN livemode INTEGER');
 db.prepare('INSERT OR IGNORE INTO settings VALUES (1, ?)').run(JSON.stringify({name:'AFTERGLOW',date:'Date to be announced',venue:'Location to be announced',age:'Age policy to be announced',price:2500,sales:false}));
+const volumePath=process.env.RAILWAY_VOLUME_MOUNT_PATH;
+const volumeRelative=volumePath?relative(resolve(volumePath),dir):null;
+const storage={railway:Boolean(process.env.RAILWAY_PROJECT_ID||process.env.RAILWAY_ENVIRONMENT_ID),persistent:Boolean(volumePath&&(volumeRelative===''||(!volumeRelative.startsWith('..')&&!isAbsolute(volumeRelative))))};
 const settings = () => ({capacity:0,...JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value)});
 // Existing checkouts predate inventory holds. Pause new checkouts during migration.
 const initialSettings=JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value);
@@ -58,7 +61,7 @@ export function fulfill(session){
  }catch(error){db.exec('ROLLBACK');throw error;}
  return {...db.prepare('SELECT buyer_name,email,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
 }
-const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/admin.js':'admin.js','/success.js':'success.js'};
+const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/availability.js':'availability.js','/admin.js':'admin.js','/success.js':'success.js'};
 export const server=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -85,7 +88,7 @@ export const server=http.createServer(async(req,res)=>{
  }
  if(path.startsWith('/api/admin')){
   if(!authenticated(req))fail('Please sign in',401);
-  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
+  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),storage,inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
   if(req.method==='GET'&&path==='/api/admin/guest-list'){
    const mode=url.searchParams.get('mode')==='test'?0:1;
    const orders=db.prepare('SELECT id,buyer_name,email,quantity,total,created,livemode FROM orders WHERE livemode=? OR livemode IS NULL ORDER BY buyer_name COLLATE NOCASE,email COLLATE NOCASE,created').all(mode);
@@ -97,14 +100,15 @@ export const server=http.createServer(async(req,res)=>{
    for(const key of ['name','date','venue','age'])if(typeof data[key]!=='string'||!data[key].trim()||data[key].length>180)fail(`Please enter a valid ${key}.`);
    if(!Number.isInteger(data.price)||data.price<100||data.price>100000)fail('Price must be $1–$1,000.');
    if(typeof data.sales!=='boolean')fail('Invalid sales setting');
-   if(data.sales&&(!ready()||[data.date,data.venue,data.age].some(v=>/to be announced/i.test(v))))fail('Configure payments and replace event placeholders before opening sales.');
+   if(data.sales&&!ready())fail('Cannot open ticket sales: add both Stripe secrets in Railway and deploy.');
+   if(data.sales&&[data.date,data.venue,data.age].some(v=>/to be announced/i.test(v)))fail('Cannot open ticket sales: enter the date, venue, and age requirement first.');
    if(!Number.isInteger(data.capacity)||data.capacity<0||data.capacity>1000000)fail('Ticket limit must be a whole number from 0 to 1,000,000.');
    const stock=ticketing.inventory();
    if(data.capacity<stock.sold+stock.held)fail(`Ticket limit cannot be below ${stock.sold+stock.held}: tickets already sold or held in checkout.`);
    if(data.sales&&data.capacity===0)fail('Set a ticket limit above zero before opening sales.');
    const clean=Object.fromEntries(['name','date','venue','age','price','sales','capacity'].map(k=>[k,typeof data[k]==='string'?data[k].trim():data[k]]));
    clean.inventoryStartsAt=settings().inventoryStartsAt||0;
-   db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(clean));return send(200,{ok:true});
+   db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(clean));return send(200,{ok:true,event:{...settings(),...ticketing.inventory(),ready:ready()}});
   }
 
  }
@@ -113,7 +117,7 @@ export const server=http.createServer(async(req,res)=>{
   const data=JSON.parse((await body(req)).toString());
   const event=settings();if(!ready()||!event.sales)fail('Ticket sales are not open yet.',503);
   if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
-  if(typeof data.name!=='string'||data.name.trim().length<2||data.name.trim().length>100||/[\x00-\x1f\x7f]/.test(data.name))fail('Enter your full name for the guest list (2?100 characters).');
+  if(typeof data.name!=='string'||data.name.trim().length<2||data.name.trim().length>100||/[\x00-\x1f\x7f]/.test(data.name))fail('Enter your full name (2?100 characters).');
   if(typeof data.email!=='string'||data.email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email))fail('Enter a valid email address for your confirmation.');
   if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
   if(event.inventoryStartsAt>Date.now())fail('Sales are briefly paused while existing checkouts expire. Please try again shortly.',503);

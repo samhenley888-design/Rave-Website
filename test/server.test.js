@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { availability } from '../public/availability.js';
 process.env.NODE_ENV='test';
 process.env.DATA_DIR=mkdtempSync(resolve('./data-test-'));
 process.env.ADMIN_PASSWORD='test-password-long-enough';
@@ -95,6 +96,19 @@ test('only one checkout can reserve the last ticket; paid webhook marks sold out
  assert.equal((await (await request('/api/admin',undefined,true)).json()).orders.length,2);
  assert.equal((await request('/api/admin/settings',{...event,capacity:4},true)).status,200);
  assert.equal((await (await request('/api/event')).json()).remaining,1);
+});
+test('admin saves immediately update public event details, price, capacity and sales status',async()=>{
+ const updated={name:'Valentine Rave',date:'February 14, 2027, 8 PM Central',venue:'Updated venue',age:'18+',price:4200,capacity:100,sales:false};
+ const save=await request('/api/admin/settings',updated,true);assert.equal(save.status,200);
+ assert.equal((await save.json()).event.price,4200);
+ const response=await request('/api/event');assert.equal(response.headers.get('cache-control'),'no-store');
+ const published=await response.json();for(const key of Object.keys(updated))assert.equal(published[key],updated[key]);
+ assert.equal(availability(published).label,'Ticket sales closed');
+ assert.equal((await request('/api/admin/settings',{...updated,sales:true},true)).status,200);
+ const opened=await (await request('/api/event')).json();assert.equal(availability(opened).canBuy,true);assert.equal(opened.remaining,97);
+ assert.equal((await request('/api/admin/settings',{...updated,sales:true,capacity:0},true)).status,400);
+ assert.equal((await (await request('/api/event')).json()).capacity,100);
+ assert.equal((await request('/availability.js')).status,200);
 });
 test('printable list includes every paid order, sorts names, and flags legacy records',async()=>{
  const database=new DatabaseSync(resolve(process.env.DATA_DIR,'rave.db'));

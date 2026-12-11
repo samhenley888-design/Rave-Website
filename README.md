@@ -98,3 +98,9 @@ Open **Admin ? Printable guest list ? Open / print live guest list**. This print
 Refresh and print the list close to doors opening. A printed copy will not include later purchases. Staff cross names off by hand; software no longer checks guests in or rejects duplicate codes. Existing internal legacy code fields are retained only to preserve older data. New orders do not generate entry codes. Test orders still affect inventory counts if tests and live sales share the same database; use separate databases before launch.
 
 Ticket images are rendered locally using resvg, attached inline as PNGs with a Content-ID, and referenced in the email HTML. No external image host is required. The Dockerfile installs DejaVu fonts for Linux rendering. The image, HTML, and plain-text payment confirmation are frozen in the queue for safe retries. The new template applies to newly queued purchases; previously attempted messages keep their exact payload to avoid duplicate sends or idempotency errors. Verify actual delivery through Resend after deploying.
+
+## Saving event changes
+
+Admin saves return the stored event and the browser verifies it against the public API before reporting success. Errors appear next to Save changes. Admin and the public page share the same ticket-availability labels. Enable Tickets available for purchase and save to open sales; saving prices/details alone does not open sales. Public tabs refresh on an admin-save notification, when focused again, and every five seconds while visible. Fetches bypass caches.
+
+If settings revert after a Railway deployment, verify that a volume is mounted at /data and DATA_DIR=/data. The admin screen warns when Railway is detected but the configured database path is outside its declared volume. Keep one replica. Existing settings cannot be recovered from deleted ephemeral storage by this application.
