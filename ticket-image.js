@@ -23,7 +23,7 @@ export function renderTicketImage(order,event,admission){
  text(`Email: ${order.email}`,20,'#653247',false,55);y+=12;
  text(`When: ${event.date}`,24);text(`Where: ${event.venue}`,24);text(`Age policy: ${event.age}`,22);y+=22;
  const perforation=y;y+=45;
- text(admission?'SCAN AT THE DOOR / ADMITS ONE':'SHOW YOUR TICKET QR AT THE DOOR',22,'#9f1949',true);
+ text('BE READY TO SHOW YOUR QR CODE AT THE DOOR',22,'#9f1949',true);
  text(admission?`Ticket ${admission.ordinal} of ${order.quantity}`:'Each guest has a separate single-use QR code.',20,'#341121',false,54);
  text('Keep codes private. Only the first scan admits entry.',20,'#341121',false,54);y+=15;
  if(admission){blocks.push(qrSvg(admission.token).replace('<svg ',`<svg x="240" y="${y}" `));y+=350;}
