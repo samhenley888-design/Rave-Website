@@ -17,9 +17,9 @@ function showEvent(data){
  document.querySelector('#date-preview').textContent='Currently saved: '+data.event.date;
  const stock=data.inventory,view=availability({...data.event,...stock,ready:data.ready});
  document.querySelector('#public-status').textContent=`Public ticket section: ${view.label}. ${!data.event.sales?'Select “Tickets available for purchase” and save to open sales.':view.message}`;
- document.querySelector('#payment-status').textContent=data.ready?'Stripe keys configured.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
+ document.querySelector('#payment-status').textContent=data.ready?'Stripe variables are present. Use Check Stripe connection to verify authentication.':'Payments need STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Railway.';
  const issue=data.checkoutIssue;document.querySelector('#checkout-issue').hidden=!issue;
- if(issue){document.querySelector('#checkout-error-message').textContent=issue.message;document.querySelector('#checkout-error-action').textContent=issue.action;document.querySelector('#checkout-error-reference').textContent=[issue.type,issue.code,issue.parameter,issue.requestId,issue.at].filter(Boolean).join(' | ');}
+ if(issue){document.querySelector('#checkout-error-message').textContent=issue.message;document.querySelector('#checkout-error-action').textContent=issue.action;document.querySelector('#checkout-error-reference').textContent=[issue.type,issue.httpStatus?'HTTP '+issue.httpStatus:null,issue.code,issue.parameter,issue.requestId,issue.at].filter(Boolean).join(' | ');}
  document.querySelector('#inventory-status').textContent=`${stock.sold} sold / ${stock.capacity} limit · ${stock.held} held in checkout · ${stock.remaining} available`;
  document.querySelector('#storage-status').textContent=data.storage?.railway&&!data.storage.persistent?'Deployment storage needs setup: attach a Railway volume at /data and set DATA_DIR=/data. Without persistent storage, saved settings and orders can be lost on redeploy.':'';
  document.querySelector('#email-status').textContent=data.emailReady?'Resend configured. Check delivery in Resend.':'Emails are queued until RESEND_API_KEY and RESEND_FROM are configured.';
@@ -36,7 +36,7 @@ async function load(){
 }
 function handle(selector,action){
  document.querySelector(selector).addEventListener('submit',async e=>{
-  e.preventDefault();const button=e.target.querySelector('button[type="submit"],button');button.disabled=true;
+  e.preventDefault();const button=e.target.querySelector('button[type="submit"],button:not([type])');button.disabled=true;
   const feedback=selector==='#settings'?(saveStatus||status):status;feedback.textContent=selector==='#settings'?'Saving changes…':'Signing in…';
   try{await action();}catch(error){feedback.textContent=error.message;}finally{button.disabled=false;feedback.scrollIntoView({block:'nearest'});}
  });
@@ -57,3 +57,10 @@ document.querySelector('#logout').addEventListener('click',async()=>{try{await a
 load();
 
 for(const id of ['event-date-picker','event-time-picker'])document.querySelector('#'+id).addEventListener('input',()=>{try{document.querySelector('#date-preview').textContent='Website will show: '+formatEventDate(form.elements.namedItem('eventDate').value,form.elements.namedItem('eventTime').value);}catch{document.querySelector('#date-preview').textContent='Choose a date and time. Times are in Nashville / Central Time.';}});
+
+document.querySelector('#stripe-check').addEventListener('click',async()=>{
+ const button=document.querySelector('#stripe-check'),feedback=document.querySelector('#stripe-check-status');
+ button.disabled=true;feedback.textContent='Checking the running server connection to Stripe. No payment is created.';
+ try{const result=await api('/api/admin/stripe-check',{});feedback.textContent=result.ok?result.message:result.message||[result.issue.message,result.issue.httpStatus?'HTTP '+result.issue.httpStatus:'',result.issue.code||'',result.issue.requestId||''].filter(Boolean).join(' | ');if(result.issue){const issue=result.issue;document.querySelector('#checkout-issue').hidden=false;document.querySelector('#checkout-error-message').textContent=issue.message;document.querySelector('#checkout-error-action').textContent=issue.action;document.querySelector('#checkout-error-reference').textContent=[issue.type,issue.httpStatus,issue.code,issue.requestId,issue.at].filter(Boolean).join(' | ');}}
+ catch(error){feedback.textContent=error.message;}finally{button.disabled=false;}
+});

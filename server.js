@@ -97,6 +97,18 @@ export const server=http.createServer(async(req,res)=>{
    const orders=db.prepare('SELECT id,buyer_name,email,quantity,total,created,livemode FROM orders WHERE livemode=? OR livemode IS NULL ORDER BY buyer_name COLLATE NOCASE,email COLLATE NOCASE,created').all(mode);
    return send(200,{event:settings(),mode:mode?'live':'test',generatedAt:new Date().toISOString(),orders});
   }
+  if(req.method==='POST'&&path==='/api/admin/stripe-check'){
+   limit('stripe-diagnostic',10);
+   if(!stripe)return send(200,{ok:false,message:'The running service has no Stripe secret key configured.'});
+   try{
+    await stripe.checkout.sessions.list({limit:1});
+    return send(200,{ok:true,message:'Stripe accepted the running server credentials and allowed reading Checkout Sessions. This verifies authentication, not a purchase or webhook delivery.'});
+   }catch(error){
+    const issue=describeCheckoutError(error);
+    db.prepare('INSERT OR REPLACE INTO checkout_issue (id,details) VALUES (1,?)').run(JSON.stringify(issue));
+    return send(200,{ok:false,issue});
+   }
+  }
   if(req.method==='POST'&&path==='/api/admin/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(authenticated(req).token);res.setHeader('Set-Cookie','session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');return send(200,{ok:true});}
   const data=req.method==='POST'?JSON.parse((await body(req)).toString()):{};
   if(req.method==='POST'&&path==='/api/admin/settings'){

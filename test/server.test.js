@@ -117,11 +117,22 @@ test('Stripe rejection is explained privately and does not consume inventory',as
  assert.equal(response.status,503);
  const publicError=await response.json();assert.ok(!JSON.stringify(publicError).includes('private123'));
  const after=await (await request('/api/event')).json();assert.equal(after.remaining,before.remaining);
- const admin=await (await request('/api/admin',undefined,true)).json();assert.match(admin.checkoutIssue.message,/rejected the API key/);assert.equal(admin.checkoutIssue.requestId,'req_failure');
+ const admin=await (await request('/api/admin',undefined,true)).json();assert.match(admin.checkoutIssue.message,/Invalid API Key/);assert.equal(admin.checkoutIssue.requestId,'req_failure');
  assert.ok(!('checkoutIssue' in after));
  t.mock.method(stripe.checkout.sessions,'create',async()=>({id:'cs_test_recovered_checkout',url:'https://checkout.stripe.com/test'}));
  assert.equal((await request('/api/checkout',{quantity:1,rules:true,price:before.price,name:'Jordan Guest',email:'buyer@example.com'})).status,200);
  assert.equal((await (await request('/api/admin',undefined,true)).json()).checkoutIssue,null);
+});
+test('admin Stripe connection check is authenticated, read-only and preserves exact failure',async(t)=>{
+ assert.equal((await request('/api/admin/stripe-check',{})).status,401);
+ const before=await (await request('/api/event')).json();
+ t.mock.method(stripe.checkout.sessions,'create',()=>assert.fail('Diagnostics must not create a checkout'));
+ t.mock.method(stripe.checkout.sessions,'list',async()=>{throw Object.assign(Error('Expired API Key provided: sk_live_secret123'),{type:'StripeAuthenticationError',statusCode:401,code:'api_key_expired'});});
+ const failed=await (await request('/api/admin/stripe-check',{},true)).json();
+ assert.equal(failed.ok,false);assert.equal(failed.issue.httpStatus,401);assert.equal(failed.issue.code,'api_key_expired');assert.match(failed.issue.message,/Expired API Key/);assert.ok(!JSON.stringify(failed).includes('secret123'));
+ t.mock.method(stripe.checkout.sessions,'list',async()=>({data:[{customer_email:'private@example.com'}]}));
+ const passed=await (await request('/api/admin/stripe-check',{},true)).json();assert.equal(passed.ok,true);assert.ok(!JSON.stringify(passed).includes('private@example.com'));
+ assert.equal((await (await request('/api/event')).json()).remaining,before.remaining);
 });
 test('printable list includes every paid order, sorts names, and flags legacy records',async()=>{
  const database=new DatabaseSync(resolve(process.env.DATA_DIR,'rave.db'));
