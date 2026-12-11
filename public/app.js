@@ -31,7 +31,7 @@ if(new URLSearchParams(location.search).has('cancelled'))message.textContent='Ch
 load();setInterval(()=>{if(!busy&&!document.hidden)void load();},5000);
 
 const shareButton=document.querySelector('#share-event');
-shareButton.addEventListener('click',async()=>{const status=document.querySelector('#share-status');try{await navigator.clipboard.writeText(location.origin+'/');status.textContent='Link copied. Send it to your group.';}catch{status.textContent='Copy this link: '+location.origin+'/';}});
+shareButton.addEventListener('click',async()=>{const status=document.querySelector('#share-status');try{await navigator.clipboard.writeText(location.origin+'/');status.textContent='Link copied.';}catch{status.textContent='Copy this link: '+location.origin+'/';}});
 
 const refreshEvent=()=>{if(!busy)void load();};
 window.addEventListener('focus',refreshEvent);
