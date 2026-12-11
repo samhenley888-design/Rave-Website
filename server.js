@@ -1,3 +1,4 @@
+import { formatEventDate } from './public/event-date.js';
 import http from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve, relative, isAbsolute } from 'node:path';
@@ -61,7 +62,7 @@ export function fulfill(session){
  }catch(error){db.exec('ROLLBACK');throw error;}
  return {...db.prepare('SELECT buyer_name,email,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
 }
-const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/availability.js':'availability.js','/admin.js':'admin.js','/success.js':'success.js'};
+const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/guest-list':'guest-list.html','/guest-list.js':'guest-list.js','/style.css':'style.css','/app.js':'app.js','/availability.js':'availability.js','/event-date.js':'event-date.js','/admin.js':'admin.js','/success.js':'success.js'};
 export const server=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -97,6 +98,7 @@ export const server=http.createServer(async(req,res)=>{
   if(req.method==='POST'&&path==='/api/admin/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(authenticated(req).token);res.setHeader('Set-Cookie','session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');return send(200,{ok:true});}
   const data=req.method==='POST'?JSON.parse((await body(req)).toString()):{};
   if(req.method==='POST'&&path==='/api/admin/settings'){
+   if(data.eventDate!==undefined||data.eventTime!==undefined){try{data.date=formatEventDate(data.eventDate,data.eventTime);}catch(error){fail(error.message);}}
    for(const key of ['name','date','venue','age'])if(typeof data[key]!=='string'||!data[key].trim()||data[key].length>180)fail(`Please enter a valid ${key}.`);
    if(!Number.isInteger(data.price)||data.price<100||data.price>100000)fail('Price must be $1–$1,000.');
    if(typeof data.sales!=='boolean')fail('Invalid sales setting');
@@ -107,6 +109,8 @@ export const server=http.createServer(async(req,res)=>{
    if(data.capacity<stock.sold+stock.held)fail(`Ticket limit cannot be below ${stock.sold+stock.held}: tickets already sold or held in checkout.`);
    if(data.sales&&data.capacity===0)fail('Set a ticket limit above zero before opening sales.');
    const clean=Object.fromEntries(['name','date','venue','age','price','sales','capacity'].map(k=>[k,typeof data[k]==='string'?data[k].trim():data[k]]));
+   if(data.eventDate!==undefined){clean.eventDate=data.eventDate;clean.eventTime=data.eventTime;}
+   else if(clean.date===settings().date&&settings().eventDate){clean.eventDate=settings().eventDate;clean.eventTime=settings().eventTime;}
    clean.inventoryStartsAt=settings().inventoryStartsAt||0;
    db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(clean));return send(200,{ok:true,event:{...settings(),...ticketing.inventory(),ready:ready()}});
   }
