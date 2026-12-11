@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { renderTicketEmail } from './ticket-email.js';
 
 export function createTicketing(db, settings, stripe) {
  db.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, quantity INTEGER NOT NULL, payload TEXT NOT NULL, session_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'held', created INTEGER NOT NULL);
@@ -52,9 +53,7 @@ export function createTicketing(db, settings, stripe) {
  function queueEmail(order,event){
   const link=new URL('/success',process.env.APP_URL||'https://nashvilleraves.com');
   link.searchParams.set('session_id',order.id);
-  const text=[`You're on the list for ${event.name}!`,'','View your confirmation and tickets:',link.href,'',`Confirmation code: ${order.code}`,`Tickets: ${order.quantity}`,`Paid: $${(order.total/100).toFixed(2)} USD`,`When: ${event.date}`,`Where: ${event.venue}`,`Age policy: ${event.age}`,'','Your purchase is already confirmed. No additional confirmation or payment is needed.','Show this code at the door. Everyone on this order must enter together.','No alcohol allowed into the venue. Clear bags only.','Keep this email and its link private: they provide access to your tickets.'].join('\n');
-  const escape=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-  const html=`<!doctype html><html lang="en"><body style="background:#10110f;color:#f3f2e9;font-family:Arial,sans-serif;padding:24px"><main style="max-width:560px;margin:auto"><p style="color:#d3ff59">NASHVILLE RAVES</p><h1>Your night is confirmed.</h1><p>${escape(event.name)}</p><p><a href="${escape(link.href)}" style="display:inline-block;background:#d3ff59;color:#10110f;padding:16px 24px;border-radius:6px;text-decoration:none;font-weight:bold">View confirmation &amp; tickets</a></p><p>Your purchase is already confirmed. No additional confirmation or payment is needed.</p><p><strong>Confirmation code: ${escape(order.code)}</strong><br>Tickets: ${order.quantity}<br>Paid: $${(order.total/100).toFixed(2)} USD</p><p>When: ${escape(event.date)}<br>Where: ${escape(event.venue)}<br>Age policy: ${escape(event.age)}</p><p>Show your code at the door. Everyone on this order must enter together.</p><p><strong>No alcohol allowed into the venue. Clear bags only.</strong></p><p>Keep this email and its link private: they provide access to your tickets.</p><p>If the button doesn't work, open:<br><a href="${escape(link.href)}" style="color:#d3ff59;word-break:break-all">${escape(link.href)}</a></p></main></body></html>`;
+  const {text,html}=renderTicketEmail(order,event,link.href);
   // Freeze recipient and content so retries always use the same payload.
   db.prepare('INSERT OR IGNORE INTO email_queue (order_id,payload) VALUES (?,?)').run(order.id,JSON.stringify({to:[order.email],subject:`Your tickets for ${event.name}`,text,html}));
  }

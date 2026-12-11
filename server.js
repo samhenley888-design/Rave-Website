@@ -53,7 +53,7 @@ export function fulfill(session){
  }
  db.exec('COMMIT');
  }catch(error){db.exec('ROLLBACK');throw error;}
- return db.prepare('SELECT code,quantity,total FROM orders WHERE id=?').get(session.id);
+ return {...db.prepare('SELECT code,quantity,total FROM orders WHERE id=?').get(session.id),event:session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings()};
 }
 const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/style.css':'style.css','/app.js':'app.js','/admin.js':'admin.js','/success.js':'success.js'};
 export const server=http.createServer(async(req,res)=>{

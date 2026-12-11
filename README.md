@@ -84,3 +84,7 @@ Confirmed purchases are saved and queued in the same database transaction. Webho
 Keep the Railway volume mounted at `/data`, `DATA_DIR=/data`, and one service replica: orders, inventory holds, and the email queue must persist through deployments. Do not commit API keys to GitHub.
 
 Purchase emails include a View confirmation & tickets button and a plain-text link to `/success?session_id=...`. Set `APP_URL=https://nashvilleraves.com` in Railway so email links use the public domain. Opening the link retrieves the paid ticket and never charges again. Keep confirmation links private. Existing queued messages retain their original payload to preserve retry safety; the new template applies to newly queued purchases.
+
+## Valentine's edition design
+
+The public site uses a black, red, and pink flyer theme with a fractured-heart illustration, mobile layouts, reduced-motion support, a copy-event-link button, and expandable entry FAQs. Actual event name, date, venue, age policy, and price remain controlled in admin; the theme does not set an event date or age requirement. New confirmation emails contain a complete ticket in the email body: event details, paid amount, guest count, and entry code, with a link to the matching printable ticket page. Emails use inline styles and presentation tables with a plain-text alternative. No PDF attachment is needed to show the ticket at the door. Existing queued messages keep their original template for safe retries.

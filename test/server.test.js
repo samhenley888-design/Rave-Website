@@ -83,6 +83,8 @@ test('only one checkout can reserve the last ticket; paid webhook marks sold out
  assert.equal((await request('/success?session_id='+session.id)).status,200);
  const confirmation=await (await request('/api/ticket?session_id='+session.id)).json();
  assert.equal(confirmation.code,admin.orders.find(o=>o.id===session.id).code);
+ assert.equal(confirmation.event.date,event.date);
+ assert.equal(confirmation.event.venue,event.venue);
  assert.equal((await (await request('/api/admin',undefined,true)).json()).orders.length,2);
  assert.equal((await request('/api/admin/settings',{...event,capacity:4},true)).status,200);
  assert.equal((await (await request('/api/event')).json()).remaining,1);

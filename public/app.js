@@ -1,4 +1,4 @@
-﻿const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
+const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
 let event,busy=false;
 const message=document.querySelector('#checkout-message'),button=document.querySelector('#buy'),quantity=document.querySelector('#quantity'),note=document.querySelector('#sales-note');
 function updateTotal(){document.querySelector('#total').textContent=money(event.price*Number(quantity.value));}
@@ -11,7 +11,7 @@ function renderAvailability(){
  else if(paused){button.textContent='Sales temporarily paused';note.textContent='Ticket sales will resume shortly. Please check back.';}
  else if(!event.sales||!event.ready||event.capacity===0){button.textContent='Tickets coming soon';note.textContent='Ticket sales are currently closed. Check back soon.';}
  else if(event.remaining===0){button.textContent='All tickets currently held';note.textContent='The remaining tickets are in checkout. Check back shortly for released tickets.';}
- else{button.textContent='Get tickets ↗';note.textContent=`${event.remaining} ticket(s) available. Lock in your night.`;}
+ else{button.textContent='Get tickets ↗';note.textContent=`${event.remaining} ticket(s) available. `;}
  updateTotal();
 }
 async function load(){try{
@@ -30,3 +30,6 @@ document.querySelector('#checkout').addEventListener('submit',async e=>{
 });
 if(new URLSearchParams(location.search).has('cancelled'))message.textContent='Checkout cancelled. Unpaid tickets may remain held until that checkout expires.';
 load();setInterval(()=>{if(!busy&&!document.hidden)void load();},15000);
+
+const shareButton=document.querySelector('#share-event');
+shareButton.addEventListener('click',async()=>{const status=document.querySelector('#share-status');try{await navigator.clipboard.writeText(location.origin+'/');status.textContent='Link copied. Send it to your group.';}catch{status.textContent='Copy this link: '+location.origin+'/';}});

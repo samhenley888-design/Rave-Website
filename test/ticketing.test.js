@@ -39,6 +39,9 @@ test('confirmation email retry is durable, stable, and not duplicated after succ
   assert.match(payload.text,/https:\/\/nashvilleraves\.com\/success\?session_id=cs_email/);
   assert.match(payload.html,/href="https:\/\/nashvilleraves\.com\/success\?session_id=cs_email"/);
   assert.match(payload.html,/View confirmation &amp; tickets/);
+  assert.match(payload.html,/ADMIT 2/);
+  assert.match(payload.html,/\$50\.00 USD/);
+  assert.match(payload.html,/Test venue/);
   return {ok:true,status:200,json:async()=>({id:'resend-message'})};
  };
  await ticketing.sendEmails(mockSend);assert.equal(db.prepare('SELECT state FROM email_queue').get().state,'pending');
