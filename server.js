@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import Stripe from 'stripe';
+import { createTicketing } from './ticketing.js';
 
 const dir = resolve(process.env.DATA_DIR || './data');
 mkdirSync(dir, { recursive: true });
@@ -12,8 +13,16 @@ db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS settings (id INTEGE
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, email TEXT, quantity INTEGER, total INTEGER, code TEXT UNIQUE, used INTEGER DEFAULT 0, created TEXT DEFAULT CURRENT_TIMESTAMP);`);
 db.prepare('INSERT OR IGNORE INTO settings VALUES (1, ?)').run(JSON.stringify({name:'AFTERGLOW',date:'Date to be announced',venue:'Location to be announced',age:'Age policy to be announced',price:2500,sales:false}));
-const settings = () => JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value);
-const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+const settings = () => ({capacity:0,...JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value)});
+// Existing checkouts predate inventory holds. Pause new checkouts during migration.
+const initialSettings=JSON.parse(db.prepare('SELECT value FROM settings WHERE id=1').get().value);
+if(initialSettings.capacity===undefined){
+ initialSettings.capacity=0;
+ initialSettings.inventoryStartsAt=initialSettings.sales?Date.now()+31*60000:0;
+ db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(initialSettings));
+}
+export const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+export const ticketing=createTicketing(db,settings,stripe);
 const origin = new URL(process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://nashvilleraves.com' : 'http://localhost:3000')).origin;
 // Explicit trusted domains: never trust a caller's Host or forwarded headers.
 const allowedOrigins = new Set([origin, 'https://nashvilleraves.com', 'https://www.nashvilleraves.com']);
@@ -34,7 +43,16 @@ export function fulfill(session){
  if(session.payment_status!=='paid' || session.metadata?.app!=='afterglow') return null;
  const quantity=Number(session.metadata.quantity);
  if(!Number.isInteger(quantity)||quantity<1||quantity>8) fail('Invalid payment quantity');
- db.prepare('INSERT OR IGNORE INTO orders (id,email,quantity,total,code) VALUES (?,?,?,?,?)').run(session.id,session.customer_details?.email||'',quantity,session.amount_total,randomBytes(10).toString('hex').toUpperCase());
+ db.exec('BEGIN IMMEDIATE');
+ try{
+ const inserted=db.prepare('INSERT OR IGNORE INTO orders (id,email,quantity,total,code) VALUES (?,?,?,?,?)').run(session.id,session.customer_details?.email||session.customer_email||'',quantity,session.amount_total,randomBytes(10).toString('hex').toUpperCase());
+ ticketing.settle(session);
+ if(inserted.changes){
+  const snapshot=session.metadata.event_name?{name:session.metadata.event_name,date:session.metadata.event_date,venue:session.metadata.event_venue,age:session.metadata.event_age}:settings();
+  ticketing.queueEmail(db.prepare('SELECT * FROM orders WHERE id=?').get(session.id),snapshot);
+ }
+ db.exec('COMMIT');
+ }catch(error){db.exec('ROLLBACK');throw error;}
  return db.prepare('SELECT code,quantity,total FROM orders WHERE id=?').get(session.id);
 }
 const files={'/':'index.html','/admin':'admin.html','/success':'success.html','/style.css':'style.css','/app.js':'app.js','/admin.js':'admin.js','/success.js':'success.js'};
@@ -49,10 +67,11 @@ export const server=http.createServer(async(req,res)=>{
   if(!ready())fail('Payments not configured',503);
   const raw=await body(req);let event;try{event=stripe.webhooks.constructEvent(raw,req.headers['stripe-signature'],process.env.STRIPE_WEBHOOK_SECRET);}catch{fail('Invalid signature');}
   if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type))fulfill(event.data.object);
+  if(event.type==='checkout.session.expired')ticketing.settle(event.data.object);
   return send(200,{received:true});
  }
  if(req.method==='POST' && !allowedOrigins.has(req.headers.origin))fail('Invalid request origin. Open the admin page on nashvilleraves.com or the configured APP_URL.',403);
- if(req.method==='GET'&&path==='/api/event')return send(200,{...settings(),ready:ready()});
+ if(req.method==='GET'&&path==='/api/event')return send(200,{...settings(),...ticketing.inventory(),ready:ready()});
  if(req.method==='POST'&&path==='/api/login'){
   limit('login',30);
   if(password.length<16)fail('Set an ADMIN_PASSWORD of at least 16 characters on the server.',503);
@@ -63,7 +82,7 @@ export const server=http.createServer(async(req,res)=>{
  }
  if(path.startsWith('/api/admin')){
   if(!authenticated(req))fail('Please sign in',401);
-  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),ready:ready(),orders:db.prepare('SELECT * FROM orders ORDER BY created DESC LIMIT 500').all()});
+  if(req.method==='GET'&&path==='/api/admin')return send(200,{event:settings(),inventory:ticketing.inventory(),emailReady:ticketing.emailReady(),ready:ready(),orders:db.prepare("SELECT orders.*,COALESCE(email_queue.state,'not queued') AS email_status,email_queue.error AS email_error FROM orders LEFT JOIN email_queue ON orders.id=email_queue.order_id ORDER BY orders.created DESC LIMIT 500").all()});
   if(req.method==='POST'&&path==='/api/admin/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(authenticated(req).token);res.setHeader('Set-Cookie','session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');return send(200,{ok:true});}
   const data=req.method==='POST'?JSON.parse((await body(req)).toString()):{};
   if(req.method==='POST'&&path==='/api/admin/settings'){
@@ -71,7 +90,12 @@ export const server=http.createServer(async(req,res)=>{
    if(!Number.isInteger(data.price)||data.price<100||data.price>100000)fail('Price must be $1–$1,000.');
    if(typeof data.sales!=='boolean')fail('Invalid sales setting');
    if(data.sales&&(!ready()||[data.date,data.venue,data.age].some(v=>/to be announced/i.test(v))))fail('Configure payments and replace event placeholders before opening sales.');
-   const clean=Object.fromEntries(['name','date','venue','age','price','sales'].map(k=>[k,typeof data[k]==='string'?data[k].trim():data[k]]));
+   if(!Number.isInteger(data.capacity)||data.capacity<0||data.capacity>1000000)fail('Ticket limit must be a whole number from 0 to 1,000,000.');
+   const stock=ticketing.inventory();
+   if(data.capacity<stock.sold+stock.held)fail(`Ticket limit cannot be below ${stock.sold+stock.held}: tickets already sold or held in checkout.`);
+   if(data.sales&&data.capacity===0)fail('Set a ticket limit above zero before opening sales.');
+   const clean=Object.fromEntries(['name','date','venue','age','price','sales','capacity'].map(k=>[k,typeof data[k]==='string'?data[k].trim():data[k]]));
+   clean.inventoryStartsAt=settings().inventoryStartsAt||0;
    db.prepare('UPDATE settings SET value=? WHERE id=1').run(JSON.stringify(clean));return send(200,{ok:true});
   }
   if(req.method==='POST'&&path==='/api/admin/checkin'){
@@ -81,11 +105,16 @@ export const server=http.createServer(async(req,res)=>{
   }
  }
  if(req.method==='POST'&&path==='/api/checkout'){
-  limit('checkout',100);const event=settings();if(!ready()||!event.sales)fail('Ticket sales are not open yet.',503);
-  const data=JSON.parse((await body(req)).toString());if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
+  limit('checkout',100);
+  const data=JSON.parse((await body(req)).toString());
+  const event=settings();if(!ready()||!event.sales)fail('Ticket sales are not open yet.',503);
+  if(!Number.isInteger(data.quantity)||data.quantity<1||data.quantity>8||data.rules!==true)fail('Choose 1–8 tickets and accept the venue rules.');
   if(data.price!==event.price)fail('The ticket price changed. Refresh the page before checkout.',409);
+  if(event.inventoryStartsAt>Date.now())fail('Sales are briefly paused while existing checkouts expire. Please try again shortly.',503);
   const checkoutOrigin=req.headers.origin;
-  const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',quantity:String(data.quantity)},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1800});
+  const payload={mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'usd',unit_amount:event.price,product_data:{name:`${event.name} — General admission`,description:`${event.date} | ${event.venue}. No alcohol allowed. Clear bags only.`}},quantity:data.quantity}],metadata:{app:'afterglow',quantity:String(data.quantity),event_name:event.name,event_date:event.date,event_venue:event.venue,event_age:event.age},success_url:`${checkoutOrigin}/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${checkoutOrigin}/?cancelled=1#tickets`,expires_at:Math.floor(Date.now()/1000)+1860};
+  const reservation=ticketing.reserve(data.quantity,payload);
+  const session=await ticketing.createSession(reservation);
   return send(200,{url:session.url});
  }
  if(req.method==='GET'&&path==='/api/ticket'){
@@ -99,3 +128,8 @@ export const server=http.createServer(async(req,res)=>{
  }catch(error){const status=error.status|| (error instanceof SyntaxError?400:500);if(status===500)console.error('Request failed:',error.type||error.name);send(status,{error:status===500?'Something went wrong. Please try again.':error.message});}
 });
 if(process.env.NODE_ENV!=='test')server.listen(Number(process.env.PORT||3000),'0.0.0.0',()=>console.log(`Rave website running on ${origin}`));
+
+if(process.env.NODE_ENV!=='test'){
+ const maintain=()=>{void ticketing.reconcile(fulfill).catch(()=>console.error('Inventory reconciliation failed'));void ticketing.sendEmails().catch(()=>console.error('Email queue processing failed'));};
+ maintain();setInterval(maintain,15000).unref();
+}

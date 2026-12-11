@@ -1,6 +1,6 @@
 # AFTERGLOW rave tickets
 
-A responsive rave website with a password-protected organizer dashboard, editable event details and USD ticket prices, Stripe hosted checkout, printable confirmation codes, and one-time order check-in. AFTERGLOW, the $25 starting price, and event details are placeholders. Sales start closed.
+A responsive rave website with a password-protected organizer dashboard, editable event details and USD ticket prices, Stripe hosted checkout, printable confirmation codes, one-time order check-in, total ticket limits, and queued Resend purchase confirmations. AFTERGLOW, the $25 starting price, and event details are placeholders. Sales start closed.
 
 ## Run locally
 
@@ -36,8 +36,8 @@ Authenticate using your GitHub credential manager when prompted. Never commit `.
 2. Attach a persistent volume at `/data` and set `DATA_DIR=/data`. Settings, admin sessions, orders, and check-in state live in SQLite on that volume. Use one replica and enable volume backups. Without the volume, deployments can lose all data.
 3. Generate a Railway public domain. Set `APP_URL` to its exact HTTPS origin (for example `https://your-service.up.railway.app`). The server binds to `0.0.0.0` and uses Railway's `PORT`.
 4. Set a strong, unique `ADMIN_PASSWORD` of at least 16 characters. Set `STRIPE_SECRET_KEY` privately in Railway variables. Do not put keys into the browser or source code.
-5. In Stripe, create a webhook pointing at `https://YOUR-DOMAIN/api/webhook`. Subscribe to `checkout.session.completed` and `checkout.session.async_payment_succeeded`. Set its signing secret as `STRIPE_WEBHOOK_SECRET` in Railway.
-6. Start with Stripe test keys and a test-mode webhook. Sign in at `/admin`, enter the actual name, date/time/time zone, full venue address, age policy, and price, then open sales. Complete a test checkout and verify the code, dashboard order, and single-use check-in.
+5. In Stripe, create a webhook pointing at `https://YOUR-DOMAIN/api/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, and `checkout.session.expired`. Set its signing secret as `STRIPE_WEBHOOK_SECRET` in Railway.
+6. Start with Stripe test keys and a test-mode webhook. Sign in at `/admin`, enter the actual name, date/time/time zone, full venue address, age policy, price, and total ticket limit, then open sales. Complete a test checkout and verify the code, dashboard order, and single-use check-in.
 7. Close sales, replace both Stripe keys with the matching live-mode credentials, verify the live webhook is reachable, and reopen sales when the event is ready.
 
 Railway volume documentation: https://docs.railway.com/volumes
@@ -49,15 +49,36 @@ Stripe checkout documentation: https://docs.stripe.com/payments/checkout
 - The admin login includes a Show password checkbox; the password is hidden and cleared after successful sign-in.
 
 - The server controls prices. Client price changes cannot change the charged amount. If the public price changed since the page loaded, the buyer must refresh.
-- Existing Stripe checkout sessions keep their original price for up to 30 minutes. Pausing sales stops new checkouts; it does not cancel existing Stripe sessions.
+- Existing Stripe checkout sessions keep their original price for about 31 minutes. Pausing sales stops new checkouts; it does not cancel existing Stripe sessions.
 - Only verified paid Stripe sessions issue ticket codes. Webhook deliveries are idempotent; returning from checkout can also recover the ticket directly from Stripe.
-- Buyers must save/print the confirmation page. Custom ticket emails and QR scanning are not included. Enable Stripe receipt emails separately if desired. The admin dashboard can retrieve a buyer's confirmation code by email from the latest 500 orders.
+- Buyers can save/print the confirmation page and receive a confirmation email through Resend. QR scanning is not included. The admin dashboard shows email queue status and the latest 500 orders. Sent means accepted by Resend, not guaranteed inbox delivery; inspect Resend logs for delivery or bounce status.
 - Each order admits its entire group together once. There is no partial group check-in.
 - Refunds/disputes are managed in Stripe and do not automatically revoke codes in this version. Staff must check Stripe refund status before admitting a refunded order.
-- This version does not enforce venue capacity. Keep sales closed until the event's capacity and sales process have been decided. There are no automatic taxes, discount codes, or added buyer fees.
+- Set the total ticket limit in the admin dashboard. Paid tickets plus checkout holds cannot exceed that limit. Refunds do not automatically restore inventory. There are no automatic taxes, discount codes, or added buyer fees.
 - Login sessions last eight hours. A shared admin password and global request limits suit a small single-instance site; no multi-user roles or password-reset email is included.
 - Add the organizer's contact details and applicable ticket/refund terms before public launch.
 
 ## Verification
 
 Run `npm.cmd test`. Tests use an isolated local SQLite database and cover access control, origin checks, price validation, closed sales, invalid webhooks, duplicate payment fulfillment, and one-time check-in. Live Stripe checkout still requires your own test credentials and a test purchase.
+
+## Ticket inventory
+
+The total limit counts individual tickets, not orders. A four-ticket order consumes four spots. Admin shows sold, held in checkout, and available quantities. Once all tickets are paid, the public page says Sold out. When the last tickets are held but not paid, it says All tickets currently held. Raising the limit makes more tickets available; lowering below sold plus held tickets is rejected.
+
+Inventory is reserved atomically in SQLite before contacting Stripe. Holds persist across restarts and are released only after Stripe confirms expiration. Subscribe the existing webhook to `checkout.session.expired` for prompt release; the background reconciler also checks Stripe. A Stripe outage can keep inventory held longer, to avoid overselling. Ambiguous checkout creations are retried with the same idempotency key. If an unresolved creation exceeds 23 hours, its hold stays reserved for manual investigation rather than risking a duplicate checkout.
+
+On the first upgrade of an existing installation, the limit starts at 0: set the actual capacity in admin before selling more tickets. If sales were open, new checkouts pause for 31 minutes to let older checkouts without reservations expire. Existing orders are preserved and count toward the limit, including test orders. Keep sandbox testing separate from the live production database. Pausing sales does not invalidate already-open, reserved checkouts.
+
+## Resend setup
+
+1. Sign in at https://resend.com/domains and add `nashvilleraves.com` (or select it if already verified).
+2. At your DNS provider, add the exact sending verification records Resend displays. Keep existing website records and existing mailbox MX records. Do not enable inbound receiving just to send ticket confirmations. Wait for Resend to mark the domain Verified.
+3. Create a Resend API key with Sending access for that domain. Add it privately in Railway as `RESEND_API_KEY`.
+4. Add `RESEND_FROM=Nashville Raves <tickets@nashvilleraves.com>` in Railway. You do not need a separate mailbox to use that sender once the domain is verified. Optionally set `RESEND_REPLY_TO` to an existing inbox you monitor; sending configuration alone does not create an inbox for replies.
+5. Deploy the Railway variables. The admin page reports whether both Resend variables are configured.
+6. Make a Stripe sandbox purchase with an email address you control. Confirm the email contains the event details, ticket quantity, amount paid, confirmation code, entry instructions, and venue rules. Confirm the admin email status is Sent and check actual delivery in Resend.
+
+Confirmed purchases are saved and queued in the same database transaction. Webhook retries and the success-page fallback do not create duplicate emails. The queue runs every 15 seconds; failed sends retry after at least 60 seconds, using a stable Resend idempotency key and payload. Missing credentials leave messages queued until configured. Uncertain sends stop retrying after 23 hours and show Review in admin: inspect Resend logs before manually sending the existing ticket code. There is no automatic email delivery webhook or bounce handling in this version.
+
+Keep the Railway volume mounted at `/data`, `DATA_DIR=/data`, and one service replica: orders, inventory holds, and the email queue must persist through deployments. Do not commit API keys to GitHub.
